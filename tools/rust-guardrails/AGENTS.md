@@ -79,6 +79,11 @@ only snapshots of wording. Baseline/report changes need legacy and new format
 consumer checks. Native JSON tests do not by themselves prove conformance to the
 vendored JSON schema; identify the schema validator used, or leave that unverified.
 
+`rust-guardrails gate tools/rust-guardrails` is this crate's done-check. It reads
+`.rust-rails.toml` (fixtures excluded) and compares test/assert counts against the
+committed `.rust-guardrails/gate-baseline.json`; a passing gate raises it, so commit
+the updated file. Deleting it to accept fewer tests is the user's decision.
+
 No source generator is configured for this crate. `target/` is Cargo output;
 saved benchmark/llvm-lines fixtures are test inputs, not new performance results.
 Read `../../references/performance.md` before changing statistical verdicts and

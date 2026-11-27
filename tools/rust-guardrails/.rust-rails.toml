@@ -1,0 +1,7 @@
+# Auditing this crate with itself (`rust-guardrails gate tools/rust-guardrails`).
+# tests/fixtures/ holds deliberately flawed input for the auditor's own tests, not
+# tests of this crate: keep it out of the source scan and the gate's test count.
+schema_version = 1
+
+[scan]
+exclude = ['tests/fixtures/**']
