@@ -94,7 +94,9 @@ pub fn hyperfine(base_file: &Path, cand_file: &Path, th: &Thresholds) -> Result<
     let mut cand = hyperfine_estimates(cand_file)?;
     // A single command on each side is paired even if the command lines differ.
     if base.len() == 1 && cand.len() == 1 && base.keys().ne(cand.keys()) {
+        // INFALLIBLE: both maps were just checked to hold exactly one entry.
         let (bk, bv) = base.pop_first().expect("len 1");
+        // INFALLIBLE: both maps were just checked to hold exactly one entry.
         let (ck, cv) = cand.pop_first().expect("len 1");
         let name = format!("{bk} → {ck}");
         base.insert(name.clone(), bv);
@@ -171,7 +173,9 @@ fn hyperfine_estimates(file: &Path) -> Result<BTreeMap<String, Estimate>, String
                 return Err(format!("{}: `{name}` exit_codes must contain one successful numeric zero per timing sample", file.display()));
             }
         }
+        // INFALLIBLE: every time was checked above to be a finite number.
         let sample_mean = times.iter().map(|t| t.as_f64().unwrap() / times.len() as f64).sum::<f64>();
+        // INFALLIBLE: every time was checked above to be a finite number.
         let sample_sd = (times.iter().map(|t| (t.as_f64().unwrap() - sample_mean).powi(2)).sum::<f64>() / (times.len() - 1) as f64).sqrt();
         let agrees = |reported: f64, sampled: f64| sampled.is_finite() && sampled > 0.0 && (reported - sampled).abs() <= sampled * 1e-6;
         if !agrees(mean, sample_mean) || !agrees(sd, sample_sd) {

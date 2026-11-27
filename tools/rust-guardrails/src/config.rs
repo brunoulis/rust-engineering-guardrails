@@ -47,23 +47,27 @@ pub fn apply(o: &mut Opts) -> Result<(), String> {
     let absent = |flag: &str| !explicit.iter().any(|f| f == flag);
     if absent("--profile") {
         if let Some(v) = c.values.get("profile") {
+            // INFALLIBLE: parse() validated the type and value of every known key.
             o.profile = Profile::parse(v.as_str().unwrap()).unwrap();
         }
     }
     for (key, flag, dest) in [("scan.hot", "--hot", &mut o.hot), ("scan.exclude", "--exclude", &mut o.exclude)] {
         if absent(flag) {
             if let Some(v) = c.values.get(key) {
+                // INFALLIBLE: parse() validated the type and value of every known key.
                 *dest = v.as_array().iter().map(|v| v.as_str().unwrap().to_string()).collect();
             }
         }
     }
     if absent("--include-tests") {
         if let Some(v) = c.values.get("scan.include_tests") {
+            // INFALLIBLE: parse() validated the type and value of every known key.
             o.include_tests = v.as_bool().unwrap();
         }
     }
     if absent("--include-ignored") {
         if let Some(v) = c.values.get("scan.include_ignored") {
+            // INFALLIBLE: parse() validated the type and value of every known key.
             o.include_ignored = v.as_bool().unwrap();
         }
     }
@@ -75,12 +79,14 @@ pub fn apply(o: &mut Opts) -> Result<(), String> {
     ] {
         if absent(flag) {
             if let Some(v) = c.values.get(key) {
+                // INFALLIBLE: parse() validated the type and value of every known key.
                 *dest = v.as_f64().unwrap() as usize;
             }
         }
     }
     if absent("--fail-on") {
         if let Some(v) = c.values.get("ci.fail_on") {
+            // INFALLIBLE: parse() validated the type and value of every known key.
             o.fail_on = Severity::parse(v.as_str().unwrap());
         }
     }
@@ -172,6 +178,7 @@ fn parse(source: &str, path: PathBuf) -> Result<ProjectConfig, String> {
         }
         let value = parse_value(raw.trim()).map_err(|e| err(&e))?;
         if section == "exceptions" {
+            // INFALLIBLE: the exceptions section is entered only by pushing a new entry.
             let e = raw_exceptions.last_mut().unwrap();
             if e.insert(key.into(), value).is_some() {
                 return Err(err("duplicate exception key"));
@@ -257,8 +264,11 @@ fn date_day(s: &str) -> Result<i64, String> {
     if s.len() != 10 || s.as_bytes()[4] != b'-' || s.as_bytes()[7] != b'-' || !s.bytes().enumerate().all(|(i, b)| matches!(i, 4 | 7) || b.is_ascii_digit()) {
         return Err("expires must be a quoted YYYY-MM-DD date".into());
     }
+    // INFALLIBLE: the check above proved these slices are ASCII digits.
     let year: i64 = s[..4].parse().unwrap();
+    // INFALLIBLE: the check above proved these slices are ASCII digits.
     let month: i64 = s[5..7].parse().unwrap();
+    // INFALLIBLE: the check above proved these slices are ASCII digits.
     let day: i64 = s[8..].parse().unwrap();
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let max_day = match month {
