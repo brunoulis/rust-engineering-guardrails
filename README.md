@@ -67,6 +67,16 @@ rust-guardrails gate . --skip test --format json
 
 `fmt`, `clippy` and `test` build and **run** the target, so use `gate` on trusted code. `--cargo-arg ARG` forwards feature flags to Clippy and tests. The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It is recorded on the first passing gate and raised on every later one; a failing gate never lowers it. When fewer tests are intended, a person deletes the file and reruns `gate`. Counting is syntactic: `#[test]`-like attributes and `assert*!`/`debug_assert*!`/`prop_assert*!` in test code; tests generated inside macros such as `proptest!` are not counted, and a weakened assert that keeps its count is not detected.
 
+## Using it with rust-anything
+
+[rust-anything](https://github.com/erkamyaman/rust-anything) ports code from other languages to Rust one unit at a time; this skill keeps the Rust it produces sound. Install both skills side by side: they have different names, commands (`rust-anything`, `rust-guardrails`) and state files (`rust-anything.json`, `.rust-anything/`; `.rust-rails.toml`, `.rust-guardrails/`).
+
+- In a bridge crate (`rust-anything.json` with a `rust-anything/bridge@N` schema beside `Cargo.toml`), `report` and `gate` skip the bindings rust-anything generates (`src/lib.rs`, `js.rs`, `pinned.rs`, `pyconv.rs`, `pynum.rs`, `rbconv.rs`, `utf16.rs`, `wire.rs`). The agent may not edit them, and `rust-anything gate` checks them. The `source` line and the report scope note give the count. `src/port.rs` and any other hand-written file are checked as usual.
+- The skill rules agree. Both tools use the same `// INFALLIBLE: <why>` marker (any nonempty reason), `// SAFETY:` comments, `#[expect(lint, reason = "...")]`, fmt/Clippy `-D warnings`, and a test ratchet. A port is done when both gates pass.
+- rust-anything decides the workflow: plan approval, the unit's end state, `src/port.rs` as the only file written, behavior kept bug for bug, and `known-diffs.jsonl` for intended differences. This skill's architecture and refactoring steps do not override it inside a port.
+- `gate` never writes `Cargo.lock`. If it is missing or stale in a bridge crate, the `fix:` line points to `rust-anything build <crate>`, which writes it.
+- With zero unit tests, our `test` check fails and asks for tests in `src/port.rs`, as rust-anything's own guide does. Its recorded cases are not Rust tests.
+
 ## Layered analyzers: light core, opt-in depth
 
 | Layer | Default | Builds the project? | Confidence | What it adds |

@@ -94,7 +94,11 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
             "fix the syntax error, or exclude generated files with --exclude",
         )
     } else {
-        Check::pass("source", format!("{} production files parsed", scan_res.files_scanned))
+        let generated = match scan_res.generated_skipped {
+            0 => String::new(),
+            n => format!(" ({n} rust-anything generated binding file(s) left to `rust-anything gate`)"),
+        };
+        Check::pass("source", format!("{} production files parsed{generated}", scan_res.files_scanned))
     });
     for (id, fix) in SYNTACTIC {
         let hits: Vec<String> = scan_res.gate_hits.iter().filter(|h| h.check == id).map(|h| format!("{}:{} {}", h.file, h.line, h.detail)).collect();
@@ -286,10 +290,19 @@ fn clippy(project: &Project, extra: &[String], prefix: &str) -> Outcome {
         .collect();
     if diagnostics.is_empty() {
         let err = first_line(&stderr);
-        let hint = err.contains("lock file").then(|| "Cargo.lock is missing or outdated; update it deliberately (`cargo update -w`)".to_string());
+        let hint = err.contains("lock file").then(|| lock_hint(project));
         return Err((format!("cargo clippy failed: {err}"), vec![], hint));
     }
     Err((format!("{} diagnostic(s)", diagnostics.len()), diagnostics, None))
+}
+
+/// The gate never writes `Cargo.lock`. In a rust-anything bridge crate its own build writes it.
+fn lock_hint(project: &Project) -> String {
+    if scan::is_rust_anything_bridge(&project.root) {
+        format!("Cargo.lock is missing or outdated; `rust-anything build {}` writes it", project.root.display())
+    } else {
+        "Cargo.lock is missing or outdated; update it deliberately (`cargo update -w`)".to_string()
+    }
 }
 
 fn test(project: &Project, extra: &[String]) -> Outcome {
@@ -300,7 +313,12 @@ fn test(project: &Project, extra: &[String]) -> Outcome {
     });
     if ok {
         if passed == 0 {
-            return Err(("0 tests ran".into(), vec![], Some("add a test for the change, or `--skip test` if this package has none by design".into())));
+            let hint = if scan::is_rust_anything_bridge(&project.root) {
+                "add Rust unit tests for the cases you reason about in src/port.rs (the recorded cases are checked by `rust-anything gate`)"
+            } else {
+                "add a test for the change, or `--skip test` if this package has none by design"
+            };
+            return Err(("0 tests ran".into(), vec![], Some(hint.into())));
         }
         return Ok(format!("{passed} passed"));
     }
@@ -318,7 +336,7 @@ fn test(project: &Project, extra: &[String]) -> Outcome {
         if errors.is_empty() {
             errors.push(first_line(&stderr));
         }
-        return Err(("build or test harness failed".into(), errors, None));
+        return Err(("build or test harness failed".into(), errors, stderr.contains("lock file").then(|| lock_hint(project))));
     }
     Err((format!("{failed} failed, {passed} passed"), failures, None))
 }
@@ -349,12 +367,14 @@ fn failed_tests(stdout: &str) -> Vec<String> {
 
 fn count_tests(o: &Opts, c: &ScanConfig) -> Result<BTreeMap<String, TestCounts>, Vec<String>> {
     let inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored).map_err(|e| vec![e])?;
+    let manifests: Vec<_> = inventory.files.iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).cloned().collect();
+    let generated = scan::rust_anything_generated(&manifests);
     let mut files = BTreeMap::new();
     let mut errors = Vec::new();
     for path in inventory.files.iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let Ok(rel) = path.strip_prefix(&o.root) else { continue };
         let rel = rel.to_string_lossy().replace('\\', "/");
-        if crate::glob::any(&c.exclude, &rel) {
+        if crate::glob::any(&c.exclude, &rel) || generated.contains(path) {
             continue;
         }
         match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| scan::count_tests(&rel, &s)) {

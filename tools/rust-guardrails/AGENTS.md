@@ -39,6 +39,9 @@ the chosen format. Follow that flow before changing a shared `Finding`.
 - Preserve shared selected source/manifest inventory, production reachability,
   explicit test inclusion, Git selection and visible filesystem fallback. The
   fixture `tests/fixtures/layout/src/build/` is source; cache exclusions must not hide it.
+- `RUST_ANYTHING_GENERATED` in `src/scan/mod.rs` mirrors the `GENERATED` list in
+  rust-anything's `src/gate.rs`; update both together. Only a `rust-anything/bridge@N`
+  manifest marks files; `tests/gate.rs` keeps a front-door counterexample.
 - Syntactic clone/allocation candidates remain contextual leads; `--hot` and profile
   changes do not create measured runtime facts. Unsafe documentation is medium
   review evidence, not proof of soundness or a blocker based on a token match.

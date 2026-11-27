@@ -18,6 +18,10 @@ Metadata remains read-only and frozen. Clippy and llvm-lines run serially across
 
 Do not create a workspace merely to run the auditor. An excluded manifest is not automatically checked through discovery; verify scope and feature/target assumptions before interpreting a complete-looking report.
 
+## Generated rust-anything bindings
+
+A manifest directory that also holds `rust-anything.json` with a `rust-anything/bridge@N` schema is a rust-anything bridge crate. Its generated binding files (`src/lib.rs`, `js.rs`, `pinned.rs`, `pyconv.rs`, `pynum.rs`, `rbconv.rs`, `utf16.rs`, `wire.rs`, the list rust-anything's gate uses) are left out of the source scan and the gate's test count, and the scope note reports how many. They are regenerated from `src/port.rs` and checked by `rust-anything gate`, so findings there are not actionable for the agent. Other rust-anything schemas mark no files, and Clippy and fmt still cover the whole crate.
+
 ## Test modules and unsafe evidence
 
 The AST scanner resolves explicit `#[path]` test module locations, nested inline modules and transitive module children. A source reachable from production remains in scope even when tests also use it. Default Cargo library/binary/build-script/example roots and plain explicit target paths protect real targets reused by tests; an arbitrary test helper named lib.rs does not become a production root by its basename. Disabled automatic target discovery is respected. These target hints are not a complete TOML parser: unsupported target syntax conservatively retains package sources and reports that target identity is unverified. `--include-tests` restores test scanning, including inline test functions and file-level test configuration. Macro-expanded and cfg_attr-generated module paths remain syntactic limitations; the scanner does not invoke rustc to obtain a complete target module graph. The dependency-free heuristic engine cannot provide this AST context.

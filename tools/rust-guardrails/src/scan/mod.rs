@@ -116,6 +116,8 @@ pub struct ScanResult {
     pub cargo_manifests: Vec<PathBuf>,
     /// Gate signals from the selected production files.
     pub gate_hits: Vec<GateHit>,
+    /// rust-anything generated binding files left out of the scan.
+    pub generated_skipped: usize,
 }
 
 pub fn ast_available() -> bool {
@@ -128,6 +130,32 @@ struct Scanned {
     lines: usize,
     scan: FileScan,
     extra: Vec<Finding>,
+}
+
+/// Binding files that rust-anything (github.com/erkamyaman/rust-anything) generates in a
+/// bridge crate from the signatures in `src/port.rs`. Agents write only `port.rs`, and
+/// `rust-anything gate` checks these files; this list mirrors that tool's own.
+const RUST_ANYTHING_GENERATED: [&str; 8] = ["lib.rs", "js.rs", "pinned.rs", "pyconv.rs", "pynum.rs", "rbconv.rs", "utf16.rs", "wire.rs"];
+
+/// A rust-anything bridge crate: `rust-anything.json` with a `rust-anything/bridge@N` schema
+/// beside `Cargo.toml`. Other rust-anything schemas (app front door, reports) generate no
+/// bindings here.
+pub fn is_rust_anything_bridge(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file()
+        && fs::read_to_string(dir.join("rust-anything.json"))
+            .ok()
+            .and_then(|s| crate::json::parse(&s).ok())
+            .is_some_and(|v| v.str_of("schema").starts_with("rust-anything/bridge@"))
+}
+
+/// Generated binding files of the rust-anything bridge crates among the selected manifests.
+pub fn rust_anything_generated(manifests: &[PathBuf]) -> BTreeSet<PathBuf> {
+    manifests
+        .iter()
+        .filter_map(|m| m.parent())
+        .filter(|dir| is_rust_anything_bridge(dir))
+        .flat_map(|dir| RUST_ANYTHING_GENERATED.iter().map(move |name| dir.join("src").join(name)))
+        .collect()
 }
 
 /// `tests/` and `benches/` directories hold integration tests and benchmarks.
@@ -347,9 +375,15 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
     let mut scanned_files = Vec::new();
     let mut test_files_skipped = 0usize;
     let mut fallbacks = 0usize;
+    let generated = rust_anything_generated(&cargo_manifests);
+    let mut generated_skipped = 0usize;
     for path in inventory.files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let rel = path.strip_prefix(&c.root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         if glob::any(&c.exclude, &rel) {
+            continue;
+        }
+        if generated.contains(&path) {
+            generated_skipped += 1;
             continue;
         }
         if !c.include_tests && is_test_path(&rel) {
@@ -378,6 +412,9 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         };
         let hot = glob::any(&c.hot, &rel);
         scanned_files.push(Scanned { rel, hot, lines: content.lines().count(), scan, extra });
+    }
+    if generated_skipped > 0 {
+        inventory.note.push_str(&format!("; {generated_skipped} rust-anything generated binding file(s) skipped (checked by `rust-anything gate`)"));
     }
     // Drop test-only files now that every out-of-line `#[cfg(test)] mod` is known.
     let (target_roots, uncertain_targets) = production_roots(&c.root, &cargo_manifests, &scanned_files);
@@ -452,6 +489,7 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         scope_note: inventory.note,
         cargo_manifests,
         gate_hits,
+        generated_skipped,
     })
 }
 

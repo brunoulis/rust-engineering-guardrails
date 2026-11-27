@@ -1,5 +1,7 @@
 # Deterministic parity, migration and differential testing
 
+**With rust-anything:** when the port runs through rust-anything, its `record` (`cases.jsonl`), `diff`, `known-diffs.jsonl` and `gate` replace steps 1–3 and 7 below. Do not hand-write a second golden corpus beside its recording, and never edit `cases.jsonl` or the generated bindings. The area checks below remain review input for `src/port.rs`.
+
 ## Porting from TypeScript, Java, C++ or existing Rust
 
 Do **not** translate the original inheritance/object graph literally into one mutable Rust God object. First extract behavioral contracts, state transitions, data dependencies, error behavior and observable ordering. Preserve behavior while designing Rust ownership intentionally.

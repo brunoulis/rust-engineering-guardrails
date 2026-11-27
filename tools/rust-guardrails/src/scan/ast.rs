@@ -566,14 +566,12 @@ impl Visitor<'_> {
 
     /// `unwrap`/`expect`/`panic!` inside a fn returning `Result` fails the gate unless the
     /// line, or the statement it belongs to, carries `// INFALLIBLE: <why>` with a reason.
+    /// As in rust-anything's gate any nonempty reason counts, so one marker satisfies both.
     fn panic_in_result_fn(&mut self, line: usize) {
         if !self.result_fn {
             return;
         }
-        let justified = |l: usize| {
-            self.adjacent_comments(l)
-                .is_some_and(|text| text.split_once("INFALLIBLE:").is_some_and(|(_, why)| why.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count() >= 2))
-        };
+        let justified = |l: usize| self.adjacent_comments(l).is_some_and(|text| text.split_once("INFALLIBLE:").is_some_and(|(_, why)| why.chars().any(char::is_alphanumeric)));
         let statement_justified = self.stmt_line > 0 && self.stmt_line < line && justified(self.stmt_line);
         if !justified(line) && !statement_justified {
             self.gate_hit("panic-in-result-fn", line);
@@ -1099,8 +1097,9 @@ mod tests {
         assert_eq!(gate_of(src), [("panic-in-result-fn", 2), ("panic-in-result-fn", 3), ("panic-in-result-fn", 4)]);
         let justified = "fn a() -> io::Result<u8> {\n    let x = v.unwrap(); // INFALLIBLE: v was checked above\n    // INFALLIBLE: the literal parses\n    let y = \"7\"\n        .parse::<u8>()\n        .unwrap();\n    Ok(x + y)\n}\n";
         assert_eq!(gate_of(justified), []);
-        // A bare marker is not a reason.
+        // A bare marker is not a reason; a one-word reason is, as in rust-anything's gate.
         assert_eq!(gate_of("fn a() -> Result<(), E> {\n    v.unwrap(); // INFALLIBLE:\n    Ok(())\n}\n"), [("panic-in-result-fn", 2)]);
+        assert_eq!(gate_of("fn a() -> Result<(), E> {\n    v.unwrap(); // INFALLIBLE: checked\n    Ok(())\n}\n"), []);
     }
 
     #[test]
