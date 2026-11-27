@@ -1,0 +1,28 @@
+[package]
+name = "verification-contracts"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+publish = false
+
+[features]
+default = ["properties"]
+properties = ["dep:proptest"]
+loom = ["dep:loom"]
+
+[dependencies]
+loom = { version = "=0.7.2", optional = true }
+proptest = { version = "=1.9.0", optional = true, default-features = false, features = ["std"] }
+
+[[test]]
+name = "properties"
+required-features = ["properties"]
+
+[[test]]
+name = "loom"
+required-features = ["loom"]
+
+[[bin]]
+name = "allocations"
+path = "src/bin/allocations.rs"
+

@@ -228,6 +228,151 @@ pub fn build_plan(findings: &[Finding], root: &str, limit: usize) -> (Vec<PlanIt
 }
 
 impl Report {
+    fn selected_check_status<'a>(&self, run: &'a AnalyzerRun) -> (&'static str, &'a str) {
+        use crate::model::AnalyzerStatus;
+        if run.name == "source"
+            && self.files_scanned == 0
+            && self.analyzers.iter().any(|other| other.name == "cargo-audit-import" && matches!(other.status, AnalyzerStatus::Ran { .. }))
+        {
+            return ("N/A", "No Rust sources inspected; only explicitly imported security evidence is available, not source-code verification");
+        }
+        match &run.status {
+            AnalyzerStatus::Failed { reason } => ("FAIL", reason),
+            AnalyzerStatus::Skipped { reason } => {
+                let unselected = reason == "--no-metadata"
+                    || reason.starts_with("not requested (")
+                    || reason == "no --criterion/--hyperfine input"
+                    || reason.starts_with("no saved --audit-json input;");
+                (if unselected { "N/A" } else { "UNVERIFIED" }, reason)
+            }
+            AnalyzerStatus::Ran { detail } => {
+                let partial = (run.name == "metadata" && detail.contains("dependency graph unavailable"))
+                    || (run.name == "source"
+                        && (self.files_scanned == 0
+                            || detail.contains("target identity is unverified")
+                            || self.findings.iter().any(|f| matches!(f.rule.as_str(), "read_error" | "parse_fallback"))))
+                    || (run.name == "benchmarks" && self.bench.as_ref().is_some_and(|b| !b.unmatched.is_empty()));
+                (if partial { "UNVERIFIED" } else { "PASS" }, detail)
+            }
+        }
+    }
+
+    pub fn analysis_complete(&self) -> bool {
+        !self.analyzers.is_empty() && self.analyzers.iter().all(|run| matches!(self.selected_check_status(run).0, "PASS" | "N/A"))
+    }
+
+    /// Portable evidence export. Completeness concerns the selected analysis scope;
+    /// PASS means an analyzer ran, not that every emitted review lead is a defect.
+    pub fn to_guardrails_json(&self) -> String {
+        let mut omissions = Vec::new();
+        let mut checks: Vec<Value> = self
+            .analyzers
+            .iter()
+            .map(|run| {
+                let (status, reason) = self.selected_check_status(run);
+                if matches!(status, "FAIL" | "UNVERIFIED") {
+                    omissions.push(obj([("path", self.root.clone().into()), ("reason", format!("{}: {reason}", run.name).into())]));
+                }
+                obj([
+                    ("id", run.name.into()),
+                    ("status", status.into()),
+                    ("command", Value::Null),
+                    ("reason", if reason.is_empty() { "analyzer completed" } else { reason }.into()),
+                    ("counts", Value::Null),
+                ])
+            })
+            .collect();
+        for finding in &self.findings {
+            if matches!(finding.rule.as_str(), "read_error" | "parse_fallback") {
+                omissions.push(obj([("path", finding.file.clone().into()), ("reason", format!("{}: {}", finding.rule, finding.evidence).into())]));
+            }
+        }
+        if let Some(bench) = &self.bench {
+            for unmatched in &bench.unmatched {
+                omissions.push(obj([("path", self.root.clone().into()), ("reason", format!("unmatched requested benchmark: {unmatched}").into())]));
+            }
+        }
+        if checks.is_empty() {
+            checks.push(obj([
+                ("id", "analysis".into()),
+                ("status", "UNVERIFIED".into()),
+                ("command", Value::Null),
+                ("reason", "no analyzer result recorded".into()),
+                ("counts", Value::Null),
+            ]));
+            omissions.push(obj([("path", self.root.clone().into()), ("reason", "no analyzer result recorded".into())]));
+        }
+        checks.push(obj([
+            ("id", "runtime-tests".into()),
+            ("status", "UNVERIFIED".into()),
+            ("command", Value::Null),
+            ("reason", "The auditor does not execute target runtime tests".into()),
+            ("counts", Value::Null),
+        ]));
+        let complete = omissions.is_empty();
+        let findings = self
+            .findings
+            .iter()
+            .map(|finding| {
+                let severity = match finding.severity {
+                    Severity::Info => "P3".into(),
+                    Severity::Medium => "P2".into(),
+                    Severity::High => "P1".into(),
+                    // A Rust gate blocker may be a build error or budget breach;
+                    // neither establishes the shared contract's critical-defect class.
+                    Severity::Blocker => Value::Null,
+                };
+                let kind = match finding.confidence {
+                    Confidence::Compiler => "diagnostic",
+                    Confidence::Measured => "measurement",
+                    _ => "source",
+                };
+                let mut evidence = vec![obj([("kind", kind.into()), ("text", finding.evidence.clone().into())])];
+                if finding.line == 0 {
+                    evidence.push(obj([("kind", "note".into()), ("text", "Project/tool-level finding: line 1 is a schema anchor, not a source attribution.".into())]));
+                }
+                obj([
+                    ("ruleId", finding.rule.clone().into()),
+                    ("severity", severity),
+                    ("originalSeverity", finding.severity.as_str().into()),
+                    ("confidence", finding.confidence.as_str().into()),
+                    ("message", finding.message.clone().into()),
+                    ("locations", Value::Arr(vec![obj([("path", finding.file.clone().into()), ("line", finding.line.max(1).into()), ("column", Value::Null)])])),
+                    ("evidence", Value::Arr(evidence)),
+                    ("minimalFix", rules::get(&finding.rule).map(|r| r.minimal.into()).unwrap_or(Value::Null)),
+                    ("disposition", "REVIEW".into()),
+                ])
+            })
+            .collect();
+        obj([
+            ("schemaVersion", "1.0.0".into()),
+            (
+                "producer",
+                obj([
+                    ("skill", "rust-engineering-guardrails".into()),
+                    ("skillVersion", "1.3.1".into()),
+                    ("tool", "rust-guardrails".into()),
+                    ("toolVersion", env!("CARGO_PKG_VERSION").into()),
+                ]),
+            ),
+            (
+                "scope",
+                obj([
+                    ("root", self.root.clone().into()),
+                    ("revision", Value::Null),
+                    ("filesInspected", self.files_scanned.into()),
+                    ("complete", complete.into()),
+                    ("omissions", Value::Arr(omissions)),
+                ]),
+            ),
+            ("analysisStatus", if complete { "COMPLETE" } else { "INCOMPLETE" }.into()),
+            ("findings", Value::Arr(findings)),
+            ("checks", Value::Arr(checks)),
+            ("measurements", Value::Arr(vec![])),
+        ])
+        .to_json()
+    }
+
     pub fn counts(&self) -> BTreeMap<(Category, Severity), usize> {
         let mut m = BTreeMap::new();
         for f in &self.findings {

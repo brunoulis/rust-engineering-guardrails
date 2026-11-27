@@ -231,6 +231,7 @@ fn full_report(o: &Opts) -> Result<i32, String> {
     };
     let out = match o.format() {
         "sarif" => sarif::render(&rep),
+        "guardrails" => rep.to_guardrails_json() + "\n",
         "json" => rep.to_json() + "\n",
         "markdown" | "md" => rep.to_markdown(o.limit),
         _ => rep.to_text(o.limit),
@@ -240,8 +241,8 @@ fn full_report(o: &Opts) -> Result<i32, String> {
     // pass on checks that did not run.
     let analyzer_failed = rep.analyzers.iter().any(|a| matches!(a.status, model::AnalyzerStatus::Failed { .. }));
     if let Some(path) = &o.write_baseline {
-        if analyzer_failed {
-            return Err("cannot write a debt baseline while an analyzer failed".into());
+        if !rep.analysis_complete() {
+            return Err("cannot write a debt baseline while an analyzer failed or selected analysis is incomplete".into());
         }
         baseline::Snapshot::write(path, &rep.findings)?;
     }

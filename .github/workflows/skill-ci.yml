@@ -44,3 +44,48 @@ jobs:
         run: rustc --edition 2021 --test examples/typestate.rs -o tools/rust-guardrails/target/typestate-test.exe
       - name: Test typestate example
         run: ./tools/rust-guardrails/target/typestate-test.exe
+      - name: Stable ownership and property contracts
+        run: cargo test --manifest-path examples/verification-contracts/Cargo.toml --locked
+      - name: Format independent verification fixture
+        run: cargo fmt --manifest-path examples/verification-contracts/Cargo.toml --all -- --check
+      - name: Format native contract fixture
+        run: cargo fmt --manifest-path examples/ffi-contract/Cargo.toml --all -- --check
+      - name: Lint independent verification fixture
+        run: cargo clippy --manifest-path examples/verification-contracts/Cargo.toml --locked --all-targets --all-features -- -D warnings
+      - name: Measure allocation events with correctness assertions
+        run: cargo run --manifest-path examples/verification-contracts/Cargo.toml --locked --release --no-default-features --bin allocations
+      - name: Configure actual C consumer
+        run: cmake -S examples/ffi-contract -B examples/ffi-contract/build
+      - name: Lint native contract fixture
+        run: cargo clippy --manifest-path examples/ffi-contract/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Build Rust library and C consumer
+        run: cmake --build examples/ffi-contract/build --config Release
+      - name: Execute actual C consumer
+        run: ctest --test-dir examples/ffi-contract/build -C Release --output-on-failure --no-tests=error
+
+  loom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: '1.96.0'
+      - name: Execute bounded Loom model
+        run: cargo test --manifest-path examples/verification-contracts/Cargo.toml --locked --no-default-features --features loom --test loom
+
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: nightly-2026-06-01
+          components: miri
+      - name: Execute ownership paths under pinned Miri
+        run: cargo +nightly-2026-06-01 miri test --manifest-path examples/verification-contracts/Cargo.toml --locked --no-default-features --test ownership

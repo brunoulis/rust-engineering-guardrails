@@ -1,3 +1,4 @@
+
 # Rust Engineering Guardrails
 
 *Correctness by construction.*
@@ -21,6 +22,14 @@ Safe Rust's guarantees depend on sound unsafe boundaries and libraries. Successf
 The goal is the simplest Rust that is correct, safe, maintainable and demonstrably fit for its purpose.
 
 Use for Rust implementation, review, quality-driven refactoring, code ports, async services, simulations, FFI boundaries, and performance work. The objective is **correctness + architectural fit + measurable efficiency + maintainability**, not merely making `cargo check` pass.
+
+## Implementation quality
+
+For requested implementation, inspect existing code, callers and tests; reuse project facilities before adding code, layers or dependencies. Define inputs, invalid states, errors, ownership and resource limits, then write idiomatic, readable code. Verify relevant success/failure paths and simplify the complete change without weakening contracts, safety or useful tests. Correctness and clarity take precedence over brevity.
+
+Prefer straightforward ownership; justify traits, crates and clones by their actual purpose rather than banning them. Use installed Ponytail when available and relevant; otherwise apply the local simplicity policy. Ponytail Review is an optional second pass. Neither is a dependency or permission to change scope.
+
+Read [implementation quality](references/implementation-quality.md) when implementing or choosing a new abstraction. Scale the effort to risk; a small fix needs no additional ceremony.
 
 ## 0. Activation and mode
 

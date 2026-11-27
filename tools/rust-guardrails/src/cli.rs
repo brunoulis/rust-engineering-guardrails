@@ -25,7 +25,7 @@ SOURCE OPTIONS (report, audit, triage):
   --engine auto|ast|heuristic   (default auto: ast when compiled in)
   --max-file-lines N (1000)  --max-fn-lines N (80)  --max-fields N (15)  --max-methods N (30)
   --limit N             findings shown per section (default 30)
-  --format FMT          report: text|markdown|json|sarif; audit/triage/bench-compare: text|json
+  --format FMT          report: text|markdown|json|sarif|guardrails; audit/triage/bench-compare: text|json
   --config FILE         project profile (default ROOT/.rust-rails.toml)
   --write-baseline FILE write a debt snapshot (report only)
   --baseline FILE       compare debt in report without --criterion
@@ -261,7 +261,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
 
 fn validate(o: &Opts) -> Result<(), String> {
     let formats: &[&str] = match o.cmd {
-        Cmd::Report => &["text", "markdown", "md", "json", "sarif"],
+        Cmd::Report => &["text", "markdown", "md", "json", "sarif", "guardrails"],
         Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
         _ => &["text"],
     };

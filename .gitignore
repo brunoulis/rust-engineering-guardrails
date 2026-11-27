@@ -1,6 +1,9 @@
 # Cargo build output
 /tools/rust-guardrails/target/
 /tools/rust-guardrails/tests/fixtures/sample/target/
+/examples/verification-contracts/target/
+/examples/ffi-contract/target/
+/examples/ffi-contract/build/
 
 # Editors / OS
 .idea/

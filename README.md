@@ -131,3 +131,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for reproducible problems, valid countere
 ## License
 
 MIT. See [LICENSE](LICENSE).
+## Optional family evidence
+
+The additive `--format guardrails` export follows the [shared report contract](contracts/README.md). Existing formats remain available; the export distinguishes selected analysis from target runtime verification. Native fixtures and workflow integrations stay optional.

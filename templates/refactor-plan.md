@@ -87,3 +87,11 @@ Apply [verification rules](../references/verification.md#verification-matrix). C
 - Real risk / side effects:
 - Reviewer decision: GO / GO WITH RISKS / NO-GO
 - Remaining debt and suggested future experiments:
+
+## Conditional removal and generation evidence
+
+Use these slots only when the change removes/replaces behavior or affects generated contracts/data; a compact local explanation is sufficient.
+
+- Removed/replaced behavior or side effect → remaining consumers/registrations/features → preserved elsewhere (path), intentionally removed within scope (reason), or unresolved (UNVERIFIED) → actual evidence/gap:
+- Generated contract/data → authoritative input revision/hash → selected generator/version/configuration and actual command → compared output scope (including new/deleted/untracked files) → freshness result and real consumer evidence/gap:
+- Test oracle → independent expected result/fixture → intended regression failure before and success after, or reason unavailable; explain expectation changes rather than constraining incidental implementation details:

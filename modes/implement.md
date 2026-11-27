@@ -1,5 +1,7 @@
 # Implement
 
+Use [implementation quality](../references/implementation-quality.md) to select existing facilities and the smallest complete change; Ponytail is optional and local ownership/error contracts remain authoritative.
+
 Deliver the requested behavior within the existing project's contracts. Inspect callers, errors, target/features, ownership, resource budgets and version-matched APIs before choosing a design.
 
 For substantive choices compare a minimal implementation with a structural alternative. Prefer existing modules and conventions unless concrete requirements justify a new abstraction or crate. Write tests for meaningful behavior and error cases. Keep unrelated cleanup and dependency upgrades outside the change.

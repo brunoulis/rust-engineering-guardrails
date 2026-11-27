@@ -104,3 +104,9 @@ cargo run --release --manifest-path .agents/skills/rust-engineering-guardrails/t
 - **Performance**: Criterion/Hyperfine/flamegraph/DHAT are optional; only claim improvements from representative repeated measurements.
 
 See `references/verification.md` and `references/agent-workflow.md` for general verification and agent orchestration.
+
+## Removed behavior and remaining consumers
+
+When deleting, inlining or replacing behavior, inspect the removed logic as well as the replacement. Group by observable behavior, not one record per deleted line. Identify what happens to validation, defaults, errors, ordering, side effects and cleanup for every affected consumer. Record **preserved elsewhere** (path), **intentionally removed within task scope** (reason/change contract), or **unresolved** (UNVERIFIED and the missing check). An unchanged return value or signature does not prove these effects survived.
+
+For Rust, trace trait implementations, registered callbacks/plugins, public crate users and valid cfg/feature/target combinations. Include Drop/unwind, guards, cancellation and emitted events, not merely the new function's result. A missing direct call or a default-feature pass does not verify a removed public/conditional path. Use the existing [refactor decision record](../templates/refactor-plan.md), scaled to the changed risk.

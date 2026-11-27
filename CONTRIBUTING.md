@@ -1,5 +1,7 @@
 # Contributing — evidence before new Rust rules
 
+Agents maintaining this repository should start with [AGENTS.md](AGENTS.md) for component routing and scoped verification.
+
 Contributions should improve engineering decisions, not accumulate bans on Rust idioms. Keep the auditor in Rust, preserve its default AST engine and its dependency-free `--no-default-features` core, and keep project-specific preferences out of universal rules.
 
 ## Start with the actual version and scope

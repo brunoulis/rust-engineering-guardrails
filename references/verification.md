@@ -59,3 +59,15 @@ Static candidate scanning is advisory. Gate *actual* build errors, violations of
 ## Specific gate for code-quality refactors
 
 For an existing-code refactor, do not rely only on green Clippy. Require an explicit quality objective; characterization tests for high-risk flows; a small local change before an architecture rewrite; verification of API/errors/serialization/event ordering; and measured perf only when speed is claimed. See `references/refactoring.md` and `templates/refactor-plan.md`. `cargo fix` or a rust-analyzer assist can be useful but is never a substitute for review and tests.
+
+## Generated contracts and data freshness
+
+When generated contracts/data or their inputs change, identify the authoritative input and its revision/hash, the effective generator version/configuration, the existing command, the owned output scope and real consumers. Assess whether generation is useful; a small clear hand-maintained definition need not acquire a generator. Edit the authority, regenerate affected outputs and review the semantic diff. A generated file's hash or a successful build alone does not prove regeneration occurred.
+
+For Rust, include build.rs inputs, macros/templates, schema/data tables, generated bindings and relevant target/features. Review generator/build-script effects before execution; audit mode remains read-only. Stage regeneration when user changes or nondeterministic metadata make an in-place comparison unsafe.
+
+Use the existing generator and compare its owned output tree, including new/deleted/untracked files; tracked-only git diff is insufficient for new output. Record actual command/exit and selected output scope. Zero selection or missing generation is UNVERIFIED; an independent consumer/known-value check is still needed after a fresh rebuild. Keep named semantic constants manual when they are the authority.
+
+Inspect effective workspace/member lints and scoped overrides on the pinned toolchain. Strict project gates and justified local exceptions can coexist; do not copy another repository's panic/clone policy or turn a lint into a confirmed safety defect. Reuse [verification intelligence](verification-intelligence.md) for independent oracles and appropriate sensitivity checks.
+
+For a post hoc correction to an evaluator/benchmark expectation, retain the original raw evidence, identify the contract-based reason and changed check, and label revised results separately. Re-evaluate the unchanged candidates when reporting adjusted experiment metrics; do not silently replace the original outcome.
