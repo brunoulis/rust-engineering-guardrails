@@ -1,0 +1,8 @@
+{"fn": "count_words", "args": ["two words"], "ok": 2}
+{"fn": "count_words", "args": [""], "ok": 0}
+{"fn": "count_words", "args": ["  padded\ttab\nnewline  "], "ok": 3}
+{"fn": "count_words", "args": ["a\u00a0b"], "ok": 1}
+{"fn": "parse_level", "args": ["7"], "ok": 7}
+{"fn": "parse_level", "args": [" 3 "], "ok": 3}
+{"fn": "parse_level", "args": ["12"], "error": "ValueError: level out of range: 12"}
+{"fn": "parse_level", "args": ["x"], "error": "ValueError: invalid level: x"}

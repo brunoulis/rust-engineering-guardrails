@@ -11,6 +11,9 @@ Read `git status --short --branch`, the relevant diff, `README.md` and
 `CONTRIBUTING.md`. Read `SKILL.md` to understand the consumer contract, then only
 the reference and implementation needed for the task. Do not load all references.
 For tool changes also read [the tool instructions](tools/rust-guardrails/AGENTS.md).
+Read [docs/pitfalls.md](docs/pitfalls.md): mistakes already made here, each with its rule
+(Claude Code loads it through `CLAUDE.md`). Add one in the same change whenever a mistake is
+worth not repeating.
 Ownership below means **component responsibility**, not an invented person or team.
 
 | Change | Responsible source | Follow-on consumers and verification |
@@ -148,6 +151,7 @@ are cached. Inspect `.github/workflows/skill-ci.yml` for the full current matrix
 | `cargo clippy --manifest-path tools/rust-guardrails/Cargo.toml --locked --no-default-features --all-targets -- -D warnings` | Core static checks |
 | `cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- --help` | Inspect actual CLI; no global installation required |
 | `cargo test --manifest-path examples/verification-contracts/Cargo.toml --locked` | Independent ownership and property contracts, separate dependencies |
+| `cargo test --manifest-path examples/differential-parity/Cargo.toml --locked` | Differential test with `known-diffs.jsonl`: exact match, stale and changed known differences |
 | `cargo test --manifest-path examples/verification-contracts/Cargo.toml --locked --no-default-features --features loom --test loom` | Bounded Loom model, not general concurrency proof |
 | `cargo run --manifest-path examples/verification-contracts/Cargo.toml --locked --release --no-default-features --bin allocations` | Allocation event example; not RSS or timing |
 | `cargo +nightly-2026-06-01 miri test --manifest-path examples/verification-contracts/Cargo.toml --locked --no-default-features --test ownership` | Requires installed pinned nightly/Miri; no implicit installation |

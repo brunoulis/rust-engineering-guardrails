@@ -2,6 +2,16 @@
 
 **With rust-anything:** when the port runs through rust-anything, its `record` (`cases.jsonl`), `diff`, `known-diffs.jsonl` and `gate` replace steps 1–3 and 7 below. Do not hand-write a second golden corpus beside its recording, and never edit `cases.jsonl` or the generated bindings. The area checks below remain review input for `src/port.rs`.
 
+## Intended differences: `known-diffs.jsonl`
+
+A difference from the original is either a bug in the new code or a decision the user made. Record only the second kind, and only after the user says yes, one line per case beside `Cargo.toml`:
+
+```json
+{"fn": "count_words", "args": ["a b"], "actual": {"ok": 2}, "reason": "the user approved splitting on all Unicode whitespace"}
+```
+
+The differential test passes that case only with exactly `actual`. It fails once the case matches the original again, and it fails when no recorded case uses the line, so a forgotten exception cannot hide a regression. Remove the line then. `rust-guardrails gate` checks that every entry has `fn`, `args`, `actual` and a `reason`, rejects duplicates, and names the entries added since the last passing gate. Land those behavior changes apart from the port or refactor that preserves behavior. The format is rust-anything's, so the same file works under both tools. [examples/differential-parity](../examples/differential-parity/) is a runnable test to copy: change only its `call` function.
+
 ## Porting from TypeScript, Java, C++ or existing Rust
 
 Do **not** translate the original inheritance/object graph literally into one mutable Rust God object. First extract behavioral contracts, state transitions, data dependencies, error behavior and observable ordering. Preserve behavior while designing Rust ownership intentionally.

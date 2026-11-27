@@ -113,14 +113,17 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     }
     let current = if ast { Some(count_tests(o, scan_config)) } else { None };
     checks.push(test_count_check(current.as_ref(), previous.as_ref(), &baseline_path));
+    let known = known_diffs_check(&o.root, &projects);
+    let known_total = known.as_ref().map(|(_, n)| *n);
+    checks.extend(known.map(|(check, _)| check));
 
     let failed: Vec<&str> = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.id).collect();
     let skipped: Vec<&str> = checks.iter().filter(|c| c.status == Status::Skip).map(|c| c.id).collect();
     let mut baseline_note = None;
     if failed.is_empty() {
         if let Some(Ok(counts)) = &current {
-            if previous.as_ref().is_none_or(|p| p.files != *counts) {
-                Baseline::write(&baseline_path, counts)?;
+            if previous.as_ref().is_none_or(|p| p.files != *counts || p.known_diffs != known_total) {
+                Baseline::write(&baseline_path, counts, known_total)?;
                 baseline_note = Some(format!("baseline: wrote {}", baseline_path.display()));
             }
         }
@@ -139,6 +142,15 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let trend = track(o, scan_config, &attempted.join(","), failing);
     let mut notes: Vec<String> = crate::project_rules::reminder(&o.root).into_iter().collect();
     notes.extend(baseline_note.clone());
+    if let (Some(now), Some(before)) = (known_total, previous.as_ref().and_then(|p| p.known_diffs)) {
+        if now > before {
+            notes.push(format!(
+                "known-diffs: {} entr{} added since the last passing gate; each is a behavior change the user approved: land it apart from the port or refactor",
+                now - before,
+                if now - before == 1 { "y" } else { "ies" }
+            ));
+        }
+    }
     if let Some(t) = trend.as_ref().filter(|t| t.stalled) {
         notes.push(format!(
             "stalled: the last {STALL_AFTER} changes did not get below {} failing item(s) (now {failing}); stop editing, show the user what still fails and ask how to proceed",
@@ -463,6 +475,63 @@ fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<St
     )
 }
 
+// ---------------------------------------------------------------- known differences
+
+/// Intended differences from a reference implementation, one JSON object per line:
+/// `{"fn", "args", "actual", "reason"}`, the format rust-anything uses. The project's
+/// differential test makes each listed case pass only with exactly `actual` and fail once it
+/// matches the reference again; the gate checks that every entry is well formed and says why.
+const KNOWN_DIFFS: &str = "known-diffs.jsonl";
+
+/// `None` when no selected crate has the file. rust-anything bridge crates are left to
+/// `rust-anything gate`, which checks the same file against its recording.
+fn known_diffs_check(root: &Path, projects: &[Project]) -> Option<(Check, usize)> {
+    let mut entries = 0;
+    let mut problems = Vec::new();
+    let mut found = false;
+    for project in projects.iter().filter(|p| !scan::is_rust_anything_bridge(&p.root)) {
+        let path = project.root.join(KNOWN_DIFFS);
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        found = true;
+        let shown = relativize(root, &path.to_string_lossy()).unwrap_or_else(|| path.display().to_string());
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+            let at = format!("{shown}:{}", i + 1);
+            let Ok(v) = json::parse(line) else {
+                problems.push(format!("{at}: not a JSON object"));
+                continue;
+            };
+            let name = v.get("fn").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let args = v.get("args").filter(|a| matches!(a, Value::Arr(_)));
+            let reason = v.get("reason").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+            match (name, args, v.get("actual"), reason) {
+                (Some(name), Some(args), Some(_), Some(_)) => {
+                    entries += 1;
+                    if !seen.insert(format!("{name}{}", args.to_json())) {
+                        problems.push(format!("{at}: `{name}` with these args is listed twice"));
+                    }
+                }
+                (_, _, _, None) => problems.push(format!("{at}: needs a `reason`: why the code is meant to differ here")),
+                _ => problems.push(format!("{at}: needs `fn` (string), `args` (array) and `actual`")),
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+    let check = if problems.is_empty() {
+        Check::pass("known-diffs", format!("{entries} intended difference(s), each with a reason"))
+    } else {
+        Check::fail(
+            "known-diffs",
+            format!("{} malformed entr{}", problems.len(), if problems.len() == 1 { "y" } else { "ies" }),
+            problems,
+            "one `{\"fn\", \"args\", \"actual\", \"reason\"}` object per line, copied from the failing differential case; only with the user's yes",
+        )
+    };
+    Some((check, entries))
+}
+
 // ---------------------------------------------------------------- stall detection
 
 /// Changes in a row that do not reduce the failing items before `gate` calls the work
@@ -544,6 +613,8 @@ fn source_hash(o: &Opts, c: &ScanConfig) -> Option<String> {
 
 struct Baseline {
     files: BTreeMap<String, TestCounts>,
+    /// Entries in the selected `known-diffs.jsonl` files; `None` in older baselines.
+    known_diffs: Option<usize>,
 }
 
 impl Baseline {
@@ -564,12 +635,13 @@ impl Baseline {
                 let n = |key: &str| counts.get(key).and_then(Value::as_f64).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize).ok_or(format!("{file}: invalid {key}"));
                 files.insert(file.clone(), TestCounts { tests: n("tests")?, asserts: n("asserts")?, ignored: n("ignored")? });
             }
-            Ok(Baseline { files })
+            let known_diffs = v.get("known_diffs").and_then(Value::as_f64).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize);
+            Ok(Baseline { files, known_diffs })
         };
         parse().map(Some).map_err(|e| format!("gate baseline {}: {e}", path.display()))
     }
 
-    fn write(path: &Path, files: &BTreeMap<String, TestCounts>) -> Result<(), String> {
+    fn write(path: &Path, files: &BTreeMap<String, TestCounts>, known_diffs: Option<usize>) -> Result<(), String> {
         let t = total(files);
         let counts = |n: &TestCounts| obj([("tests", n.tests.into()), ("asserts", n.asserts.into()), ("ignored", n.ignored.into())]);
         let doc = obj([
@@ -578,6 +650,7 @@ impl Baseline {
             ("note", "Written by `rust-guardrails gate` after a passing run. Delete it only to accept fewer tests or asserts.".into()),
             ("totals", counts(&t)),
             ("files", obj(files.iter().map(|(f, n)| (f.as_str(), counts(n))))),
+            ("known_diffs", known_diffs.map_or(Value::Null, Value::from)),
         ]);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
@@ -602,7 +675,7 @@ mod tests {
         before.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 4, ignored: 0 });
         let mut now = BTreeMap::new();
         now.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 3, ignored: 1 });
-        let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before }), Path::new("b.json"));
+        let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None }), Path::new("b.json"));
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: asserts 4 -> 3, ignored 0 -> 1"]);
     }
@@ -622,6 +695,6 @@ mod tests {
         before.insert("a.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
         let mut now = BTreeMap::new();
         now.insert("b.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
-        assert_eq!(test_count_check(Some(&Ok(now)), Some(&Baseline { files: before }), Path::new("b.json")).status, Status::Pass);
+        assert_eq!(test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None }), Path::new("b.json")).status, Status::Pass);
     }
 }

@@ -46,6 +46,12 @@ jobs:
         run: ./tools/rust-guardrails/target/typestate-test.exe
       - name: Stable ownership and property contracts
         run: cargo test --manifest-path examples/verification-contracts/Cargo.toml --locked
+      - name: Differential parity with known differences
+        run: cargo test --manifest-path examples/differential-parity/Cargo.toml --locked
+      - name: Format differential parity example
+        run: cargo fmt --manifest-path examples/differential-parity/Cargo.toml --all -- --check
+      - name: Lint differential parity example
+        run: cargo clippy --manifest-path examples/differential-parity/Cargo.toml --locked --all-targets -- -D warnings
       - name: Format independent verification fixture
         run: cargo fmt --manifest-path examples/verification-contracts/Cargo.toml --all -- --check
       - name: Format native contract fixture

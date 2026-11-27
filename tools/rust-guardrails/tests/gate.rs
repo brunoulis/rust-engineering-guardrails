@@ -284,3 +284,39 @@ fn three_changes_that_do_not_reduce_failures_stall_the_gate() {
     assert_eq!(p.gate(&[]).status.code(), Some(0));
     assert!(!history.exists());
 }
+
+// ---------------------------------------------------------------- known differences
+
+#[cfg(feature = "ast")]
+const KNOWN_DIFF: &str = "{\"fn\": \"parse\", \"args\": [\"x\"], \"actual\": {\"ok\": 0}, \"reason\": \"the user approved returning 0\"}\n";
+
+#[test]
+#[cfg(feature = "ast")]
+fn known_diffs_need_a_reason_and_new_ones_are_named() {
+    let p = Project::new("known-diffs");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    p.write("known-diffs.jsonl", &format!("{KNOWN_DIFF}{{\"fn\": \"parse\", \"args\": [\"y\"], \"actual\": {{\"ok\": 1}}}}\n{KNOWN_DIFF}"));
+    let out = stdout(&p.gate(&[]));
+    assert!(
+        out.contains("FAIL  known-diffs        2 malformed entries\n      known-diffs.jsonl:2: needs a `reason`: why the code is meant to differ here\n      known-diffs.jsonl:3: `parse` with these args is listed twice\n"),
+        "{out}"
+    );
+    p.write("known-diffs.jsonl", KNOWN_DIFF);
+    let first = stdout(&p.gate(&[]));
+    assert!(first.contains("pass  known-diffs        1 intended difference(s), each with a reason") && first.ends_with("gate: PASS (skipped: fmt, clippy, test)\n"), "{first}");
+    assert!(!first.contains("added since"), "nothing to compare on the first passing gate: {first}");
+    p.write("known-diffs.jsonl", &format!("{KNOWN_DIFF}{}", KNOWN_DIFF.replace("[\"x\"]", "[\"z\"]")));
+    let second = stdout(&p.gate(&[]));
+    assert!(second.contains("known-diffs: 1 entry added since the last passing gate;"), "{second}");
+    assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"known_diffs\":2"));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn known_diffs_of_bridge_crates_are_left_to_rust_anything() {
+    let p = rust_anything_crate("ra-known", "rust-anything/bridge@1", PORT);
+    p.write("known-diffs.jsonl", "{\"fn\": \"parse\"}\n");
+    let out = stdout(&p.gate(&[]));
+    assert!(!out.contains("known-diffs"), "{out}");
+}

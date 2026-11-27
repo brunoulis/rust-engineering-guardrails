@@ -4,6 +4,7 @@
 /examples/verification-contracts/target/
 /examples/ffi-contract/target/
 /examples/ffi-contract/build/
+/examples/differential-parity/target/
 
 # Editors / OS
 .idea/

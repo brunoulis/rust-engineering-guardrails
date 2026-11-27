@@ -64,6 +64,7 @@ rust-guardrails gate . --skip test --format json
 | `panic-in-result-fn` | `unwrap()`, `expect(..)` or `panic!` appears in a fn whose return type is `Result`/`*Result`, unless the line or the comment above the statement says `// INFALLIBLE: <why>` |
 | `unsafe-docs` | an unsafe block or `unsafe impl` lacks a `// SAFETY:` reason, or an `unsafe fn` lacks a `# Safety` doc |
 | `test-count` | the project has fewer test functions or asserts, or more `#[ignore]`d tests, than at the last passing gate |
+| `known-diffs` | shown only when a crate has `known-diffs.jsonl`: fails on an entry without `fn`, `args`, `actual` or a `reason`, or listed twice. A note names the entries added since the last passing gate. See [parity](references/parity.md) and the runnable [differential test](examples/differential-parity/). |
 
 `fmt`, `clippy` and `test` build and **run** the target, so use `gate` on trusted code. `--cargo-arg ARG` forwards feature flags to Clippy and tests. The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It is recorded on the first passing gate and raised on every later one; a failing gate never lowers it. When fewer tests are intended, a person deletes the file and reruns `gate`. Counting is syntactic: `#[test]`-like attributes and `assert*!`/`debug_assert*!`/`prop_assert*!` in test code; tests generated inside macros such as `proptest!` are not counted, and a weakened assert that keeps its count is not detected.
 
