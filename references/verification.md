@@ -40,7 +40,7 @@ Useful optional tools (do not assume installed): `cargo nextest`, `cargo llvm-co
 - Add selected lints (`clippy::unwrap_used`, `clippy::expect_used`, `clippy::clone_on_ref_ptr`, `clippy::large_enum_variant`, etc.) only where their trade-offs match project needs.
 - **Never turn on all `clippy::restriction` indiscriminately**; the official docs warn that restrictions can contradict each other or reject reasonable code.
 - `clippy.toml` may configure `disallowed-methods` and `disallowed-types`, but indiscriminately disallowing `.clone()`/`Arc`/`mem::take` is unsound policy; target concrete risky APIs and contexts.
-- For a deliberate exception use a narrowly scoped `#[allow(...)]` with an explanation where project conventions permit.
+- For a deliberate exception use a narrowly scoped `#[expect(lint, reason = "...")]` where project conventions permit: unlike `#[allow]`, it warns (`unfulfilled_lint_expectations`) once the exception is no longer needed. It requires Rust 1.81; on an older project MSRV use `#[allow(...)]` with a comment.
 
 ## Required regression cases
 

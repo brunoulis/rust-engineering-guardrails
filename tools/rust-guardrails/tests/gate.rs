@@ -1,0 +1,153 @@
+//! `gate` and `report --format agent` end to end. Cargo-backed checks (fmt, clippy,
+//! test) are skipped here: they build and run the target project, and their output
+//! parsers have unit tests. The source checks and the test-count baseline run for real.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rust-guardrails")).args(args).output().expect("binary runs")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("rust-guardrails-gate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        Project(dir)
+    }
+    fn write(&self, rel: &str, content: &str) {
+        std::fs::write(self.0.join(rel), content).unwrap();
+    }
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+    fn gate(&self, extra: &[&str]) -> Output {
+        let mut args = vec!["gate", self.path(), "--skip", "fmt,clippy,test"];
+        args.extend_from_slice(extra);
+        run(&args)
+    }
+    fn baseline(&self) -> PathBuf {
+        self.0.join(".rust-guardrails").join("gate-baseline.json")
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const CLEAN_LIB: &str = "pub fn parse(s: &str) -> Result<u8, std::num::ParseIntError> {\n    s.parse()\n}\n";
+#[cfg(feature = "ast")]
+const TESTS: &str = "#[test]\nfn a() {\n    assert_eq!(demo::parse(\"1\"), Ok(1));\n    assert!(demo::parse(\"x\").is_err());\n}\n#[test]\nfn b() {\n    assert_eq!(demo::parse(\"2\"), Ok(2));\n}\n";
+
+#[test]
+#[cfg(feature = "ast")]
+fn shortcuts_fail_with_location_and_fix() {
+    let p = Project::new("shortcuts");
+    p.write("src/lib.rs", "pub fn parse(s: &str) -> Result<u8, String> {\n    Ok(s.parse().unwrap())\n}\npub fn later() -> u8 {\n    unimplemented!()\n}\npub fn read(p: *const u8) -> u8 {\n    unsafe { *p }\n}\n");
+    p.write("tests/it.rs", TESTS);
+    let o = p.gate(&[]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    for line in [
+        "FAIL  unfinished         1 occurrence(s)\n      src/lib.rs:5 unimplemented!()\n      fix: ",
+        "FAIL  panic-in-result-fn 1 occurrence(s)\n      src/lib.rs:2 Ok(s.parse().unwrap())\n      fix: ",
+        "FAIL  unsafe-docs        1 occurrence(s)\n      src/lib.rs:8 unsafe { *p }\n      fix: ",
+        "skip  clippy             --skip\n",
+        "pass  test-count         2 tests, 3 asserts, 0 ignored (no baseline yet",
+        "gate: FAIL (unfinished, panic-in-result-fn, unsafe-docs)\n",
+    ] {
+        assert!(out.contains(line), "missing {line:?} in\n{out}");
+    }
+    assert!(!p.baseline().exists(), "a failing gate must not record a baseline");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn weakened_tests_fail_against_the_last_passing_gate() {
+    let p = Project::new("ratchet");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    let first = p.gate(&[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stdout(&first));
+    assert!(stdout(&first).contains("gate: PASS (skipped: fmt, clippy, test)\n"), "{}", stdout(&first));
+    assert!(p.baseline().is_file(), "a passing gate records the baseline");
+
+    // An assert removed and a test ignored: both are reported, per file.
+    p.write("tests/it.rs", "#[test]\nfn a() {\n    assert_eq!(demo::parse(\"1\"), Ok(1));\n}\n#[test]\n#[ignore]\nfn b() {\n    assert_eq!(demo::parse(\"2\"), Ok(2));\n}\n");
+    let weakened = p.gate(&["--format", "json"]);
+    let out = stdout(&weakened);
+    assert_eq!(weakened.status.code(), Some(1), "{out}");
+    assert!(out.contains("\"status\":\"FAIL\""), "{out}");
+    assert!(out.contains("\"tests/it.rs: asserts 3 -> 2, ignored 0 -> 1\""), "{out}");
+    let recorded = std::fs::read_to_string(p.baseline()).unwrap();
+    assert!(recorded.contains("\"tests/it.rs\":{\"tests\":2,\"asserts\":3,\"ignored\":0}"), "a failing gate must not lower the baseline: {recorded}");
+
+    // More tests pass and raise the baseline.
+    p.write("tests/it.rs", &format!("{TESTS}#[test]\nfn c() {{\n    assert!(demo::parse(\"3\").is_ok());\n}}\n"));
+    let more = p.gate(&[]);
+    assert_eq!(more.status.code(), Some(0), "{}", stdout(&more));
+    assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"totals\":{\"tests\":3,\"asserts\":4,\"ignored\":0}"));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn unreadable_baseline_is_an_error_not_a_fresh_start() {
+    let p = Project::new("corrupt");
+    p.write("src/lib.rs", CLEAN_LIB);
+    std::fs::create_dir_all(p.baseline().parent().unwrap()).unwrap();
+    std::fs::write(p.baseline(), "{\"tool\":\"something-else\"}").unwrap();
+    let o = p.gate(&[]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("expected rust-guardrails-gate schema_version 1"));
+}
+
+#[test]
+#[cfg(not(feature = "ast"))]
+fn core_build_cannot_pass_the_gate() {
+    let p = Project::new("core");
+    p.write("src/lib.rs", CLEAN_LIB);
+    let o = p.gate(&[]);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(stdout(&o).contains("FAIL  source             AST engine unavailable"), "{}", stdout(&o));
+    assert!(!p.baseline().exists());
+}
+
+#[test]
+fn gate_options_are_rejected_elsewhere() {
+    let o = run(&["report", ".", "--skip", "fmt"]);
+    assert_eq!(o.status.code(), Some(2));
+    let o = run(&["gate", ".", "--skip", "lint"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unknown check in --skip: lint"));
+}
+
+#[cfg(feature = "ast")]
+fn sample() -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("sample").to_string_lossy().into_owned()
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn agent_report_is_one_line_per_check_and_finding_group() {
+    let o = run(&["report", &sample(), "--no-metadata", "--format", "agent", "--fail-on", "high"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("\nN/A        clippy      not requested (--with clippy); builds the project\n"), "{out}");
+    assert!(out.contains("\nhigh    blocking_in_async src/lib.rs:39 -> "), "{out}");
+    assert!(out.contains("info not listed (--verbose)"), "{out}");
+    assert!(out.ends_with("fail-on high: FAIL\n"), "{out}");
+    assert!(!out.contains("Limitations"), "limitations are --verbose only: {out}");
+    let verbose = stdout(&run(&["report", &sample(), "--no-metadata", "--format", "agent", "--verbose"]));
+    assert!(verbose.contains("\nLimitations:\n- The syntactic engine has no type information"), "{verbose}");
+    assert!(verbose.len() > out.len());
+}

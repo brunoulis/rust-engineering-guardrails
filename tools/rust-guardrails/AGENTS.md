@@ -20,7 +20,8 @@ the chosen format. Follow that flow before changing a shared `Finding`.
 | Benchmark ingestion/verdict | `src/analyzers/bench.rs` | `src/main.rs` budget gate; valid/invalid Criterion and Hyperfine fixtures in `tests/fixtures/`, `tests/cli.rs` |
 | CLI/config | `src/cli.rs`, `src/config.rs` | `src/main.rs`, `../../templates/rust-rails.toml`; `tests/config.rs`, `tests/cli.rs` |
 | Baselines and gate exceptions | `src/baseline.rs`, `src/config.rs`, `src/main.rs` | `tests/baseline.rs`, `tests/config.rs`; rendering and failure checks |
-| Native output and ranking | `src/report.rs`, `src/sarif.rs`, `src/legacy.rs`, `src/json.rs` | `src/model.rs`, `src/rules.rs`; `tests/cli.rs`, `tests/baseline.rs` |
+| Native output and ranking | `src/report.rs`, `src/sarif.rs`, `src/legacy.rs`, `src/json.rs` | `src/model.rs`, `src/rules.rs`; `tests/cli.rs`, `tests/baseline.rs`; `--format agent` in `tests/gate.rs` |
+| `gate` checks and test-count baseline | `src/gate.rs` | Gate hits and `count_tests` in `src/scan/ast.rs` (kept out of `findings`, so report IDs/baselines do not change); inline units and `tests/gate.rs` |
 | Family export | `src/report.rs` (`to_guardrails_json`) | `../../contracts/`, `tests/guardrails.rs`; check provenance and incomplete coverage |
 | Security import/recommended checks | `src/security.rs`, `src/verification.rs` | `tests/security_verification.rs`; preserve imported-vs-executed distinction |
 

@@ -1,0 +1,497 @@
+//! `gate`: the executable definition of "done" for a change. Each check prints one
+//! line; a failing check adds its first details and a `fix:` line. The checks enforce
+//! what the skill otherwise asks for in prose: formatted code, Clippy clean with
+//! `-D warnings`, passing tests, no fewer tests/asserts than the last passing gate, no
+//! `todo!`/`unimplemented!`, no unjustified panics in `Result` functions and no
+//! undocumented `unsafe`.
+//!
+//! `fmt`, `clippy` and `test` BUILD and RUN the project. The only file written is the
+//! test-count baseline, and only after a passing gate.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::Command;
+
+use crate::analyzers::{cargo, first_line, relativize};
+use crate::cli::Opts;
+use crate::discovery::{self, Project};
+use crate::json::{self, obj, Value};
+use crate::scan::{self, ScanConfig, TestCounts};
+
+/// Checks `--skip` may omit. Source checks are cheap and cannot be skipped.
+pub const SKIPPABLE: &[&str] = &["fmt", "clippy", "test"];
+
+const SYNTACTIC: [(&str, &str); 3] = [
+    ("unfinished", "implement the path or return an explicit error; todo!/unimplemented! panic when reached"),
+    ("panic-in-result-fn", "propagate with `?` into the fn's error type; if failure is truly impossible, add `// INFALLIBLE: <why>` on the line or above the statement"),
+    ("unsafe-docs", "add `// SAFETY: <invariant that makes it sound>` above the unsafe block/impl, or a `/// # Safety` section on the unsafe fn"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Pass,
+    Fail,
+    Skip,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Status::Pass => "pass",
+            Status::Fail => "FAIL",
+            Status::Skip => "skip",
+        }
+    }
+}
+
+struct Check {
+    id: &'static str,
+    status: Status,
+    summary: String,
+    details: Vec<String>,
+    fix: Option<String>,
+}
+
+impl Check {
+    fn pass(id: &'static str, summary: impl Into<String>) -> Self {
+        Check { id, status: Status::Pass, summary: summary.into(), details: vec![], fix: None }
+    }
+    fn fail(id: &'static str, summary: impl Into<String>, details: Vec<String>, fix: impl Into<String>) -> Self {
+        Check { id, status: Status::Fail, summary: summary.into(), details, fix: Some(fix.into()) }
+    }
+}
+
+pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
+    let baseline_path = o.gate_baseline.clone().unwrap_or_else(|| o.root.join(".rust-guardrails").join("gate-baseline.json"));
+    // Read before anything runs: an unreadable baseline is an error, never a fresh start.
+    let previous = Baseline::read(&baseline_path)?;
+    let scan_res = scan::run(scan_config)?;
+    let projects = discovery::projects(&o.root, &scan_res.cargo_manifests)?;
+    let mut checks = Vec::new();
+    for id in SKIPPABLE {
+        checks.push(if o.skip.iter().any(|s| s == id) {
+            Check { id, status: Status::Skip, summary: "--skip".into(), details: vec![], fix: None }
+        } else if projects.is_empty() {
+            Check::fail(id, "no Cargo.toml at root or in selected scope", vec![], "run gate on a Cargo package or workspace root")
+        } else {
+            cargo_check(id, o, &projects)
+        });
+    }
+
+    let ast = scan::ast_available() && scan_res.engine != "heuristic";
+    let unparsed: Vec<String> =
+        scan_res.findings.iter().filter(|f| matches!(f.rule.as_str(), "parse_fallback" | "read_error")).map(|f| format!("{}: {}", f.file, f.evidence)).collect();
+    checks.push(if !ast {
+        Check::fail("source", "AST engine unavailable: syntactic checks did not run", vec![], "build rust-guardrails with default features and without --engine heuristic")
+    } else if scan_res.files_scanned == 0 {
+        Check::fail("source", "no production Rust sources selected", vec![], "run gate on the crate root; check --exclude")
+    } else if !unparsed.is_empty() {
+        Check::fail(
+            "source",
+            format!("{} file(s) not parsed: checks incomplete there", unparsed.len()),
+            unparsed,
+            "fix the syntax error, or exclude generated files with --exclude",
+        )
+    } else {
+        Check::pass("source", format!("{} production files parsed", scan_res.files_scanned))
+    });
+    for (id, fix) in SYNTACTIC {
+        let hits: Vec<String> = scan_res.gate_hits.iter().filter(|h| h.check == id).map(|h| format!("{}:{} {}", h.file, h.line, h.detail)).collect();
+        checks.push(if !ast {
+            Check::fail(id, "not verified (AST engine unavailable)", vec![], "build rust-guardrails with default features")
+        } else if hits.is_empty() {
+            Check::pass(id, "")
+        } else {
+            Check::fail(id, format!("{} occurrence(s)", hits.len()), hits, fix)
+        });
+    }
+    let current = if ast { Some(count_tests(o, scan_config)) } else { None };
+    checks.push(test_count_check(current.as_ref(), previous.as_ref(), &baseline_path));
+
+    let failed: Vec<&str> = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.id).collect();
+    let skipped: Vec<&str> = checks.iter().filter(|c| c.status == Status::Skip).map(|c| c.id).collect();
+    let mut baseline_note = None;
+    if failed.is_empty() {
+        if let Some(Ok(counts)) = &current {
+            if previous.as_ref().is_none_or(|p| p.files != *counts) {
+                Baseline::write(&baseline_path, counts)?;
+                baseline_note = Some(format!("baseline: wrote {}", baseline_path.display()));
+            }
+        }
+    }
+    let verdict = if !failed.is_empty() {
+        format!("gate: FAIL ({})", failed.join(", "))
+    } else if !skipped.is_empty() {
+        format!("gate: PASS (skipped: {})", skipped.join(", "))
+    } else {
+        "gate: PASS".to_string()
+    };
+    let limit = if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 5 };
+    let out = if o.format() == "json" { to_json(&checks, &verdict, &baseline_path, baseline_note.is_some()) } else { to_text(&checks, &verdict, baseline_note.as_deref(), limit) };
+    crate::emit(o, &out)?;
+    Ok(i32::from(!failed.is_empty()))
+}
+
+fn to_text(checks: &[Check], verdict: &str, baseline_note: Option<&str>, limit: usize) -> String {
+    let mut o = String::new();
+    for c in checks {
+        let _ = writeln!(o, "{:<4}  {:<18} {}", c.status.as_str(), c.id, c.summary);
+        if c.status == Status::Fail {
+            for d in c.details.iter().take(limit) {
+                let _ = writeln!(o, "      {d}");
+            }
+            if c.details.len() > limit {
+                let _ = writeln!(o, "      ... {} more (--limit N)", c.details.len() - limit);
+            }
+            if let Some(fix) = &c.fix {
+                let _ = writeln!(o, "      fix: {fix}");
+            }
+        }
+    }
+    // Trailing spaces of empty summaries are noise for line-oriented readers.
+    let mut o: String = o.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    o.push('\n');
+    if let Some(note) = baseline_note {
+        let _ = writeln!(o, "{note}");
+    }
+    let _ = writeln!(o, "{verdict}");
+    o
+}
+
+fn to_json(checks: &[Check], verdict: &str, baseline_path: &Path, written: bool) -> String {
+    let checks = checks
+        .iter()
+        .map(|c| {
+            obj([
+                ("id", c.id.into()),
+                ("status", c.status.as_str().into()),
+                ("summary", c.summary.as_str().into()),
+                ("details", Value::Arr(c.details.iter().map(|d| d.as_str().into()).collect())),
+                ("fix", c.fix.as_deref().map_or(Value::Null, Value::from)),
+            ])
+        })
+        .collect();
+    obj([
+        ("tool", "rust-guardrails-gate".into()),
+        ("schema_version", 1usize.into()),
+        ("status", if verdict.starts_with("gate: PASS") { "PASS" } else { "FAIL" }.into()),
+        ("verdict", verdict.into()),
+        ("checks", Value::Arr(checks)),
+        ("baseline", obj([("path", baseline_path.to_string_lossy().into_owned().into()), ("written", written.into())])),
+    ])
+    .to_json()
+        + "\n"
+}
+
+// ---------------------------------------------------------------- cargo checks
+
+fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
+    let mut details = Vec::new();
+    let mut summaries = Vec::new();
+    let mut fixes = Vec::new();
+    let mut failed = false;
+    for project in projects {
+        // Commands are printed relative to ROOT so the agent can paste them as-is.
+        let manifest = if project.manifest == "Cargo.toml" { String::new() } else { format!(" --manifest-path {}", project.manifest) };
+        let prefix = project.manifest.strip_suffix("Cargo.toml").unwrap_or("");
+        if let Some(reason) = &project.scope_error {
+            failed = true;
+            details.push(format!("{}: {reason}", project.manifest));
+            continue;
+        }
+        let extra = o.cargo_args.join(" ");
+        let extra = if extra.is_empty() { extra } else { format!(" {extra}") };
+        let (outcome, fix) = match id {
+            "fmt" => (fmt(&o.root, project), format!("cargo fmt{manifest} --all")),
+            "clippy" => (clippy(project, &o.cargo_args, prefix), format!("cargo clippy{manifest} --workspace --all-targets{extra} -- -D warnings")),
+            _ => (test(project, &o.cargo_args), format!("cargo test{manifest} --workspace{extra}")),
+        };
+        match outcome {
+            Ok(summary) => summaries.push(summary),
+            Err((summary, mut d, hint)) => {
+                failed = true;
+                summaries.push(summary);
+                details.append(&mut d);
+                fixes.push(match hint {
+                    Some(h) => format!("{h}; then {fix}"),
+                    None => fix,
+                });
+            }
+        }
+    }
+    summaries.retain(|s| !s.is_empty());
+    let summary = summaries.join("; ");
+    if failed {
+        Check::fail(id, summary, details, if fixes.is_empty() { "fix the Cargo workspace scope".to_string() } else { fixes.join(" && ") })
+    } else {
+        Check::pass(id, summary)
+    }
+}
+
+/// `Ok(summary)` or `Err((summary, details, optional hint before the fix command))`.
+type Outcome = Result<String, (String, Vec<String>, Option<String>)>;
+
+fn command(project: &Project, args: &[&str], extra: &[String], tail: &[&str]) -> Result<(bool, String, String), String> {
+    let mut c: Command = cargo(&project.root);
+    c.env("CARGO_TERM_COLOR", "never").args(args).args(extra).args(tail);
+    let out = c.output().map_err(|e| format!("cannot run cargo {}: {e}", args.first().copied().unwrap_or("")))?;
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
+}
+
+fn fmt(root: &Path, project: &Project) -> Outcome {
+    let (ok, stdout, stderr) = command(project, &["fmt", "--all", "--", "--check"], &[], &[]).map_err(|e| (e, vec![], None))?;
+    if ok {
+        return Ok(String::new());
+    }
+    let files: Vec<String> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("Diff in "))
+        .map(|l| {
+            let l = l.trim_end_matches(':');
+            // `path:line` (rustfmt 1.9) or `path at line N` (older); paths may contain `C:`.
+            let (path, line) = l.rsplit_once(':').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).or_else(|| l.rsplit_once(" at line ")).unwrap_or((l, ""));
+            let path = relativize(root, path).unwrap_or_else(|| path.to_string());
+            if line.is_empty() {
+                path
+            } else {
+                format!("{path}:{line}")
+            }
+        })
+        .collect();
+    if files.is_empty() {
+        let err = first_line(&stderr);
+        let hint = (err.contains("rustfmt") || err.contains("no such command")).then(|| "rustup component add rustfmt".to_string());
+        return Err((format!("cargo fmt failed: {err}"), vec![], hint));
+    }
+    Err((format!("{} unformatted location(s)", files.len()), files, None))
+}
+
+fn clippy(project: &Project, extra: &[String], prefix: &str) -> Outcome {
+    let (ok, _, stderr) =
+        command(project, &["clippy", "--locked", "--workspace", "--all-targets", "--message-format=short"], extra, &["--", "-D", "warnings"]).map_err(|e| (e, vec![], None))?;
+    if ok {
+        return Ok(String::new());
+    }
+    // Short format: `path:line:col: level: message`. Summary lines carry no location.
+    let diagnostics: Vec<String> = stderr
+        .lines()
+        .filter(|l| !l.starts_with("error") && !l.starts_with("warning") && (l.contains(": error") || l.contains(": warning")))
+        .map(|l| {
+            // Report paths with `/` like every other location; the message stays verbatim.
+            let l = l.trim();
+            let (location, message) = l.split_once(": ").unwrap_or((l, ""));
+            format!("{prefix}{}: {message}", location.replace('\\', "/"))
+        })
+        .collect();
+    if diagnostics.is_empty() {
+        let err = first_line(&stderr);
+        let hint = err.contains("lock file").then(|| "Cargo.lock is missing or outdated; update it deliberately (`cargo update -w`)".to_string());
+        return Err((format!("cargo clippy failed: {err}"), vec![], hint));
+    }
+    Err((format!("{} diagnostic(s)", diagnostics.len()), diagnostics, None))
+}
+
+fn test(project: &Project, extra: &[String]) -> Outcome {
+    let (ok, stdout, stderr) = command(project, &["test", "--locked", "--workspace", "--no-fail-fast"], extra, &[]).map_err(|e| (e, vec![], None))?;
+    let (passed, failed) = stdout.lines().filter_map(|l| l.strip_prefix("test result: ")).fold((0usize, 0usize), |(p, f), l| {
+        let n = |key: &str| l.split(';').find_map(|part| part.trim().strip_suffix(key)?.trim().rsplit(' ').next()?.parse::<usize>().ok()).unwrap_or(0);
+        (p + n(" passed"), f + n(" failed"))
+    });
+    if ok {
+        if passed == 0 {
+            return Err(("0 tests ran".into(), vec![], Some("add a test for the change, or `--skip test` if this package has none by design".into())));
+        }
+        return Ok(format!("{passed} passed"));
+    }
+    let failures = failed_tests(&stdout);
+    if failures.is_empty() {
+        // Build failure: show compiler errors with their locations.
+        let mut errors = Vec::new();
+        let mut lines = stderr.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l.starts_with("error") && !l.starts_with("error: could not compile") && !l.starts_with("error: test failed") {
+                let at = lines.peek().and_then(|n| n.trim().strip_prefix("--> ")).map(|a| format!(" ({a})")).unwrap_or_default();
+                errors.push(format!("{l}{at}"));
+            }
+        }
+        if errors.is_empty() {
+            errors.push(first_line(&stderr));
+        }
+        return Err(("build or test harness failed".into(), errors, None));
+    }
+    Err((format!("{failed} failed, {passed} passed"), failures, None))
+}
+
+/// `name — panicked at file:line: message` for each failed test, from libtest output.
+fn failed_tests(stdout: &str) -> Vec<String> {
+    let mut panics: BTreeMap<String, String> = BTreeMap::new();
+    let mut lines = stdout.lines();
+    while let Some(l) = lines.next() {
+        let Some(name) = l.strip_prefix("---- ").and_then(|r| r.strip_suffix(" stdout ----")) else { continue };
+        let mut reason = String::new();
+        while let Some(next) = lines.next() {
+            if let Some((_, at)) = next.split_once("panicked at ") {
+                let message = lines.next().unwrap_or("").trim();
+                reason = format!(" — panicked at {} {message}", at.trim_end_matches(':').replace('\\', "/"));
+                break;
+            }
+            if next.starts_with("---- ") || next.trim() == "failures:" {
+                break;
+            }
+        }
+        panics.insert(name.to_string(), reason);
+    }
+    stdout.lines().filter_map(|l| l.strip_prefix("test ")?.strip_suffix(" ... FAILED")).map(|name| format!("{name}{}", panics.get(name).map_or("", String::as_str))).collect()
+}
+
+// ---------------------------------------------------------------- test counts
+
+fn count_tests(o: &Opts, c: &ScanConfig) -> Result<BTreeMap<String, TestCounts>, Vec<String>> {
+    let inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored).map_err(|e| vec![e])?;
+    let mut files = BTreeMap::new();
+    let mut errors = Vec::new();
+    for path in inventory.files.iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
+        let Ok(rel) = path.strip_prefix(&o.root) else { continue };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if crate::glob::any(&c.exclude, &rel) {
+            continue;
+        }
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| scan::count_tests(&rel, &s)) {
+            Ok(n) if n == TestCounts::default() => {}
+            Ok(n) => {
+                files.insert(rel, n);
+            }
+            Err(e) => errors.push(format!("{rel}: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(files)
+    } else {
+        Err(errors)
+    }
+}
+
+fn total(files: &BTreeMap<String, TestCounts>) -> TestCounts {
+    files.values().fold(TestCounts::default(), |a, n| TestCounts { tests: a.tests + n.tests, asserts: a.asserts + n.asserts, ignored: a.ignored + n.ignored })
+}
+
+fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<String>>>, previous: Option<&Baseline>, path: &Path) -> Check {
+    let current = match current {
+        None => return Check::fail("test-count", "not verified (AST engine unavailable)", vec![], "build rust-guardrails with default features"),
+        Some(Err(errors)) => return Check::fail("test-count", "test files could not be counted", errors.clone(), "fix the syntax error, or --exclude generated files"),
+        Some(Ok(files)) => files,
+    };
+    let now = total(current);
+    let shown = format!("{} tests, {} asserts, {} ignored", now.tests, now.asserts, now.ignored);
+    let Some(previous) = previous else {
+        return Check::pass("test-count", format!("{shown} (no baseline yet; recorded when the gate passes)"));
+    };
+    let before = total(&previous.files);
+    if now.tests >= before.tests && now.asserts >= before.asserts && now.ignored <= before.ignored {
+        return Check::pass("test-count", format!("{shown} (baseline {}/{}/{})", before.tests, before.asserts, before.ignored));
+    }
+    let mut details = Vec::new();
+    for (file, old) in &previous.files {
+        let new = current.get(file).copied().unwrap_or_default();
+        let mut changes = Vec::new();
+        for (name, o, n, worse) in [
+            ("tests", old.tests, new.tests, new.tests < old.tests),
+            ("asserts", old.asserts, new.asserts, new.asserts < old.asserts),
+            ("ignored", old.ignored, new.ignored, new.ignored > old.ignored),
+        ] {
+            if worse {
+                changes.push(format!("{name} {o} -> {n}"));
+            }
+        }
+        if !changes.is_empty() {
+            details.push(format!("{file}: {}", changes.join(", ")));
+        }
+    }
+    for (file, new) in current {
+        if !previous.files.contains_key(file) && new.ignored > 0 {
+            details.push(format!("{file}: ignored 0 -> {}", new.ignored));
+        }
+    }
+    Check::fail(
+        "test-count",
+        format!("{shown}; last passing gate had {} tests, {} asserts, {} ignored", before.tests, before.asserts, before.ignored),
+        details,
+        format!("restore the removed tests/asserts or the #[ignore]d test; if the reduction is intended, the user deletes {} and reruns gate", path.display()),
+    )
+}
+
+struct Baseline {
+    files: BTreeMap<String, TestCounts>,
+}
+
+impl Baseline {
+    fn read(path: &Path) -> Result<Option<Self>, String> {
+        let source = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("gate baseline {}: {e}", path.display())),
+        };
+        let parse = || -> Result<Self, String> {
+            let v = json::parse(&source)?;
+            if v.str_of("tool") != "rust-guardrails-gate" || v.get("schema_version").and_then(Value::as_f64) != Some(1.0) {
+                return Err("expected rust-guardrails-gate schema_version 1".into());
+            }
+            let Some(Value::Obj(entries)) = v.get("files") else { return Err("files must be an object".into()) };
+            let mut files = BTreeMap::new();
+            for (file, counts) in entries {
+                let n = |key: &str| counts.get(key).and_then(Value::as_f64).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize).ok_or(format!("{file}: invalid {key}"));
+                files.insert(file.clone(), TestCounts { tests: n("tests")?, asserts: n("asserts")?, ignored: n("ignored")? });
+            }
+            Ok(Baseline { files })
+        };
+        parse().map(Some).map_err(|e| format!("gate baseline {}: {e}", path.display()))
+    }
+
+    fn write(path: &Path, files: &BTreeMap<String, TestCounts>) -> Result<(), String> {
+        let t = total(files);
+        let counts = |n: &TestCounts| obj([("tests", n.tests.into()), ("asserts", n.asserts.into()), ("ignored", n.ignored.into())]);
+        let doc = obj([
+            ("tool", "rust-guardrails-gate".into()),
+            ("schema_version", 1usize.into()),
+            ("note", "Written by `rust-guardrails gate` after a passing run. Delete it only to accept fewer tests or asserts.".into()),
+            ("totals", counts(&t)),
+            ("files", obj(files.iter().map(|(f, n)| (f.as_str(), counts(n))))),
+        ]);
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        std::fs::write(path, doc.to_json() + "\n").map_err(|e| format!("write gate baseline {}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_tests_carry_their_panic_location() {
+        let out = "running 2 tests\ntest a::ok ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\n\nthread 'a::bad' panicked at src/lib.rs:7:9:\nassertion `left == right` failed\n  left: 1\n right: 2\n\nfailures:\n    a::bad\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored\n";
+        assert_eq!(failed_tests(out), ["a::bad — panicked at src/lib.rs:7:9 assertion `left == right` failed"]);
+    }
+
+    #[test]
+    fn fewer_asserts_fail_and_name_the_file() {
+        let mut before = BTreeMap::new();
+        before.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 4, ignored: 0 });
+        let mut now = BTreeMap::new();
+        now.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 3, ignored: 1 });
+        let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before }), Path::new("b.json"));
+        assert_eq!(c.status, Status::Fail);
+        assert_eq!(c.details, ["tests/it.rs: asserts 4 -> 3, ignored 0 -> 1"]);
+    }
+
+    #[test]
+    fn moving_tests_between_files_keeps_the_totals() {
+        let mut before = BTreeMap::new();
+        before.insert("a.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
+        let mut now = BTreeMap::new();
+        now.insert("b.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
+        assert_eq!(test_count_check(Some(&Ok(now)), Some(&Baseline { files: before }), Path::new("b.json")).status, Status::Pass);
+    }
+}

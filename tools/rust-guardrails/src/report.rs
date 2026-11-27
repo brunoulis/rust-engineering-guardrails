@@ -12,6 +12,15 @@ use crate::rules;
 pub const DISCLAIMER: &str =
     "Syntactic and compiler signals are leads, not proof. Only compiler errors and benchmark regressions beyond an explicit budget are treated as blockers. Sources and Cargo.lock are never modified (clippy/llvm-lines only write build artifacts to target/).";
 
+/// Shown in every Markdown report; in `--format agent` only with `--verbose`.
+const LIMITATIONS: &[&str] = &[
+    "The syntactic engine has no type information: a `.clone()` of an `Arc` and of a `Vec` look the same. Run with `--with clippy` for type-aware lints.",
+    "Loop and async context are lexical; calls through helper functions are not followed.",
+    "`large_type` merges same-named types from different modules.",
+    "llvm-lines measures compile-time IR volume, not runtime speed. Benchmarks are only as representative as their workload.",
+    "Thresholds (`--max-file-lines`, `--max-fn-lines`, `--max-fields`, `--max-methods`) are project choices, not universal rules.",
+];
+
 pub struct Report {
     pub root: String,
     pub profile: Profile,
@@ -584,8 +593,89 @@ impl Report {
             }
             let _ = writeln!(o);
         }
-        let _ = writeln!(o, "## Limitations\n\n- The syntactic engine has no type information: a `.clone()` of an `Arc` and of a `Vec` look the same. Run with `--with clippy` for type-aware lints.\n- Loop and async context are lexical; calls through helper functions are not followed.\n- `large_type` merges same-named types from different modules.\n- llvm-lines measures compile-time IR volume, not runtime speed. Benchmarks are only as representative as their workload.\n- Thresholds (`--max-file-lines`, `--max-fn-lines`, `--max-fields`, `--max-methods`) are project choices, not universal rules.");
+        let _ = writeln!(o, "## Limitations");
+        for l in LIMITATIONS {
+            let _ = write!(o, "\n- {l}");
+        }
+        let _ = writeln!(o);
         o.push_str(&self.gate_notes());
+        o
+    }
+
+    // ------------------------------------------------------------------ agent
+    /// Compact output for coding agents: one line per selected check, then the
+    /// gate-relevant findings grouped by rule and file as `sev rule file:lines -> fix`.
+    /// Info findings, evidence, verification recommendations and limitations are
+    /// printed only with `verbose`. Baseline-existing and exempt findings are counted,
+    /// not listed, because they cannot fail the gate.
+    pub fn to_agent(&self, limit: usize, verbose: bool, fail_on: Option<Severity>) -> String {
+        use std::cmp::Reverse;
+        let mut o = String::new();
+        let _ = writeln!(o, "rust-guardrails report {} [{}]: {} files, engine={}", self.root, self.profile, self.files_scanned, self.engine);
+        for run in &self.analyzers {
+            let (status, detail) = self.selected_check_status(run);
+            let detail = if verbose { detail.to_string() } else { crate::model::excerpt(detail, 90) };
+            let _ = writeln!(o, "{status:<10} {:<11} {detail}", run.name);
+        }
+        let gating = |i: usize| self.baseline.as_ref().is_none_or(|b| b.is_new[i]) && self.exceptions.get(i).is_none_or(Option::is_none);
+        let floor = if verbose { Severity::Info } else { Severity::Medium };
+        let mut groups: BTreeMap<(Reverse<Severity>, &str, &str), Vec<&Finding>> = BTreeMap::new();
+        let mut counts: BTreeMap<Reverse<Severity>, usize> = BTreeMap::new();
+        let (mut unlisted_info, mut unlisted_known) = (0usize, 0usize);
+        for (i, f) in self.findings.iter().enumerate() {
+            if !gating(i) {
+                unlisted_known += 1;
+                continue;
+            }
+            *counts.entry(Reverse(f.severity)).or_default() += 1;
+            if f.severity < floor {
+                unlisted_info += 1;
+            } else {
+                groups.entry((Reverse(f.severity), f.rule.as_str(), f.file.as_str())).or_default().push(f);
+            }
+        }
+        let listed: Vec<String> = counts.iter().map(|(s, n)| format!("{n} {}", s.0.as_str())).collect();
+        let mut summary = vec![if listed.is_empty() { "none".to_string() } else { listed.join(", ") }];
+        if unlisted_known > 0 {
+            summary.push(format!("{unlisted_known} baseline/exempt not listed"));
+        }
+        if unlisted_info > 0 {
+            summary.push(format!("{unlisted_info} info not listed (--verbose)"));
+        }
+        let _ = writeln!(o, "findings: {}", summary.join("; "));
+        for ((severity, rule, file), hits) in groups.iter().take(limit) {
+            let lines: Vec<usize> = hits.iter().map(|f| f.line).collect();
+            let more = if lines.len() > 8 { format!(" (+{})", lines.len() - 8) } else { String::new() };
+            let fix = rules::get(rule).map_or_else(|| hits[0].message.clone(), |r| r.minimal.to_string());
+            let fix = if verbose { fix } else { crate::model::excerpt(&fix, 110) };
+            let _ = writeln!(o, "{:<7} {rule} {}{more} -> {fix}", severity.0.as_str(), loc(file, &lines));
+            if verbose {
+                for f in hits {
+                    let _ = writeln!(o, "          {}: {} | {}", f.line, f.message, f.evidence);
+                }
+            }
+        }
+        if groups.len() > limit {
+            let _ = writeln!(o, "... {} more group(s); raise --limit", groups.len() - limit);
+        }
+        if let Some(threshold) = fail_on {
+            let analyzer_failed = self.analyzers.iter().any(|a| matches!(a.status, crate::model::AnalyzerStatus::Failed { .. }));
+            let verdict = if analyzer_failed {
+                "FAIL (an analyzer failed)"
+            } else if self.max_severity().is_some_and(|m| m >= threshold) {
+                "FAIL"
+            } else {
+                "PASS"
+            };
+            let _ = writeln!(o, "fail-on {}: {verdict}", threshold.as_str());
+        }
+        if verbose {
+            o.push_str(&self.gate_notes());
+            let _ = writeln!(o, "\nLimitations:");
+            for l in LIMITATIONS {
+                let _ = writeln!(o, "- {l}");
+            }
+        }
         o
     }
 

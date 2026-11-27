@@ -66,6 +66,29 @@ pub struct FileScan {
     pub test_only: bool,
     /// Out-of-line module source candidates, resolved relative to the scan root.
     pub modules: Vec<ModuleRef>,
+    /// Signals for `gate` only (AST engine). Kept out of `findings` so report rule IDs,
+    /// debt baselines and output schemas do not change.
+    pub gate_hits: Vec<GateHit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateHit {
+    /// Gate check id: `unfinished`, `panic-in-result-fn` or `unsafe-docs`.
+    pub check: &'static str,
+    pub file: String,
+    pub line: usize,
+    pub detail: String,
+}
+
+/// Test inventory of one file, compared by `gate` against its last passing run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestCounts {
+    /// Functions with a `#[test]`-like attribute (`#[test]`, `#[tokio::test]`, ...).
+    pub tests: usize,
+    /// `assert*!`, `debug_assert*!` and `prop_assert*!` invocations in test code.
+    pub asserts: usize,
+    /// Test functions marked `#[ignore]`.
+    pub ignored: usize,
 }
 
 #[derive(Debug)]
@@ -91,6 +114,8 @@ pub struct ScanResult {
     pub scope_note: String,
     /// Cargo analysis consumes the same selected inventory as the source scan.
     pub cargo_manifests: Vec<PathBuf>,
+    /// Gate signals from the selected production files.
+    pub gate_hits: Vec<GateHit>,
 }
 
 pub fn ast_available() -> bool {
@@ -106,7 +131,7 @@ struct Scanned {
 }
 
 /// `tests/` and `benches/` directories hold integration tests and benchmarks.
-fn is_test_path(rel: &str) -> bool {
+pub fn is_test_path(rel: &str) -> bool {
     rel.split('/').rev().skip(1).any(|seg| seg == "tests" || seg == "benches")
 }
 
@@ -366,6 +391,7 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         test_files_skipped += before - scanned_files.len();
     }
     let mut types: BTreeMap<String, TypeStat> = BTreeMap::new();
+    let mut gate_hits = Vec::new();
     let (mut scanned, mut lines) = (0usize, 0usize);
     for s in scanned_files {
         scanned += 1;
@@ -374,6 +400,7 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
             findings.push(rules::finding("large_file", Confidence::Syntactic).at(&s.rel, 1).hot(s.hot).evidence(format!("{} lines (threshold {})", s.lines, c.max_file_lines)));
         }
         findings.extend(s.extra);
+        gate_hits.extend(s.scan.gate_hits);
         for mut f in s.scan.findings {
             f.hot = s.hot;
             findings.push(f);
@@ -424,6 +451,7 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         dirs_skipped: inventory.dirs_skipped,
         scope_note: inventory.note,
         cargo_manifests,
+        gate_hits,
     })
 }
 
@@ -434,6 +462,18 @@ fn ast_scan(c: &ScanConfig, rel: &str, content: &str) -> Result<FileScan, String
 
 #[cfg(not(feature = "ast"))]
 fn ast_scan(_: &ScanConfig, _: &str, _: &str) -> Result<FileScan, String> {
+    Err("AST engine not compiled in".into())
+}
+
+/// Counts tests and asserts in one file. Files under `tests/` or `benches/` are test code
+/// throughout; elsewhere only `#[cfg(test)]`/`#[test]` items are.
+#[cfg(feature = "ast")]
+pub fn count_tests(rel: &str, content: &str) -> Result<TestCounts, String> {
+    ast::count_tests(content, is_test_path(rel))
+}
+
+#[cfg(not(feature = "ast"))]
+pub fn count_tests(_: &str, _: &str) -> Result<TestCounts, String> {
     Err("AST engine not compiled in".into())
 }
 

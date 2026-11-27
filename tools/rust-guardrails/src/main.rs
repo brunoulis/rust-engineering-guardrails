@@ -15,6 +15,7 @@ mod baseline;
 mod cli;
 mod config;
 mod discovery;
+mod gate;
 mod glob;
 mod json;
 mod legacy;
@@ -68,6 +69,11 @@ fn run() -> Result<i32, String> {
         }
         Cmd::BenchCompare => return bench_compare(&o),
         Cmd::Report => return full_report(&o),
+        Cmd::Gate => {
+            // Violation checks cover production code only; test code is counted separately.
+            let scan = scan::ScanConfig { include_tests: false, ..scan_config(&o)? };
+            return gate::run(&o, &scan);
+        }
     }
     Ok(0)
 }
@@ -91,7 +97,7 @@ fn scan_config(o: &Opts) -> Result<scan::ScanConfig, String> {
     })
 }
 
-fn emit(o: &Opts, text: &str) -> Result<(), String> {
+pub(crate) fn emit(o: &Opts, text: &str) -> Result<(), String> {
     match &o.output {
         Some(p) => {
             fs::write(p, text).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -234,6 +240,8 @@ fn full_report(o: &Opts) -> Result<i32, String> {
         "guardrails" => rep.to_guardrails_json() + "\n",
         "json" => rep.to_json() + "\n",
         "markdown" | "md" => rep.to_markdown(o.limit),
+        // Agents pay for every line: a shorter default unless --limit is explicit.
+        "agent" => rep.to_agent(if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 10 }, o.verbose, o.fail_on),
         _ => rep.to_text(o.limit),
     };
     emit(o, &out)?;

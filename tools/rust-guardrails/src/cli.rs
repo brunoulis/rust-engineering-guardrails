@@ -10,13 +10,14 @@ rust-guardrails — read-only Rust auditor
 
 USAGE:
   rust-guardrails report        [ROOT] [OPTIONS]   unified audit + prioritized refactoring plan
+  rust-guardrails gate          [ROOT] [OPTIONS]   done-check: fmt, clippy, tests and anti-shortcut rules
   rust-guardrails audit         [ROOT] [OPTIONS]   legacy candidate list (schema 1)
   rust-guardrails triage        [ROOT] [OPTIONS]   legacy per-file inspection queue
   rust-guardrails bench-compare [OPTIONS]          compare criterion/hyperfine results
   rust-guardrails topology      [ROOT]             raw `cargo metadata --no-deps` JSON
   rust-guardrails explain       [RULE]             playbook for a rule (no RULE: list rules)
 
-SOURCE OPTIONS (report, audit, triage):
+SOURCE OPTIONS (report, gate, audit, triage):
   --profile service|engine|library|ffi|prototype   (default service)
   --hot GLOB            mark matching files as known hot paths (repeatable)
   --exclude GLOB        skip matching files (repeatable)
@@ -25,7 +26,8 @@ SOURCE OPTIONS (report, audit, triage):
   --engine auto|ast|heuristic   (default auto: ast when compiled in)
   --max-file-lines N (1000)  --max-fn-lines N (80)  --max-fields N (15)  --max-methods N (30)
   --limit N             findings shown per section (default 30)
-  --format FMT          report: text|markdown|json|sarif|guardrails; audit/triage/bench-compare: text|json
+  --format FMT          report: text|agent|markdown|json|sarif|guardrails; gate/audit/triage/bench-compare: text|json
+  --verbose             report --format agent: also info findings, evidence and limitations
   --config FILE         project profile (default ROOT/.rust-rails.toml)
   --write-baseline FILE write a debt snapshot (report only)
   --baseline FILE       compare debt in report without --criterion
@@ -52,12 +54,24 @@ BENCHMARKS (report, bench-compare):
   --noise PCT           changes below this are inconclusive (default 2)
   --max-regression PCT  a regression above this is a blocker (exit 1 in bench-compare)
 
-`clippy` and `llvm-lines` BUILD the project (build scripts and proc-macros execute):
-use them on trusted code only. Nothing ever edits the audited sources.";
+GATE (exit 0 only when every check passes; one line per check, a fix: line per failure):
+  checks: fmt, clippy (-D warnings), test, test-count (tests/asserts not below the last
+          passing gate, #[ignore] not above it), unfinished (todo!/unimplemented!),
+          panic-in-result-fn (unwrap/expect/panic! in a fn returning Result, unless the line
+          or the comment above carries `// INFALLIBLE: <why>`), unsafe-docs (`// SAFETY:`)
+  --skip LIST           omit checks: fmt,clippy,test (reported as skip, never as pass)
+  --cargo-arg ARG       extra argument for cargo clippy and cargo test (repeatable, e.g. --all-features)
+  --gate-baseline FILE  test-count baseline (default ROOT/.rust-guardrails/gate-baseline.json);
+                       rewritten after every passing gate. Delete it to accept fewer tests.
+
+`gate`, `clippy` and `llvm-lines` BUILD the project (build scripts and proc-macros execute;
+`gate` also runs its tests): use them on trusted code only. Nothing ever edits the audited
+sources; `gate` writes only its baseline file.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Report,
+    Gate,
     Audit,
     Triage,
     BenchCompare,
@@ -106,6 +120,10 @@ pub struct Opts {
     pub hyperfine: Option<(PathBuf, PathBuf)>,
     pub noise: f64,
     pub max_regression: Option<f64>,
+    pub verbose: bool,
+    pub skip: Vec<String>,
+    pub cargo_args: Vec<String>,
+    pub gate_baseline: Option<PathBuf>,
 }
 
 impl Opts {
@@ -148,6 +166,10 @@ impl Opts {
             hyperfine: None,
             noise: 2.0,
             max_regression: None,
+            verbose: false,
+            skip: vec![],
+            cargo_args: vec![],
+            gate_baseline: None,
         }
     }
 
@@ -162,6 +184,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
         None | Some("help" | "--help" | "-h") => return Ok(Opts::new(Cmd::Help)),
         Some("--version" | "-V" | "version") => return Ok(Opts::new(Cmd::Version)),
         Some("report") => Cmd::Report,
+        Some("gate") => Cmd::Gate,
         Some("audit") => Cmd::Audit,
         Some("triage") => Cmd::Triage,
         Some("bench-compare") => Cmd::BenchCompare,
@@ -224,6 +247,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
                 }
             }
             "--clippy-arg" => o.clippy_args.push(next(&mut args, &a)?),
+            "--cargo-arg" => o.cargo_args.push(next(&mut args, &a)?),
+            "--verbose" | "-v" => o.verbose = true,
+            "--gate-baseline" => o.gate_baseline = Some(PathBuf::from(next(&mut args, &a)?)),
+            "--skip" => {
+                for s in next(&mut args, &a)?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !crate::gate::SKIPPABLE.contains(&s) {
+                        return Err(format!("unknown check in --skip: {s} (allowed: {})", crate::gate::SKIPPABLE.join(", ")));
+                    }
+                    o.skip.push(s.to_string());
+                }
+            }
             "--llvm-lines-package" => o.llvm_lines_package = Some(next(&mut args, &a)?),
             "--llvm-lines-file" => {
                 o.llvm_lines_file = Some(PathBuf::from(next(&mut args, &a)?));
@@ -261,12 +295,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
 
 fn validate(o: &Opts) -> Result<(), String> {
     let formats: &[&str] = match o.cmd {
-        Cmd::Report => &["text", "markdown", "md", "json", "sarif", "guardrails"],
-        Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
+        Cmd::Report => &["text", "agent", "markdown", "md", "json", "sarif", "guardrails"],
+        Cmd::Gate | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
         _ => &["text"],
     };
     if !formats.contains(&o.format()) {
         return Err(format!("invalid --format for this command: {} (allowed: {})", o.format(), formats.join(", ")));
+    }
+    if o.cmd != Cmd::Gate && (!o.skip.is_empty() || !o.cargo_args.is_empty() || o.gate_baseline.is_some()) {
+        return Err("--skip, --cargo-arg and --gate-baseline are only supported by gate".into());
     }
     if o.max_file_lines == 0 || o.max_fn_lines == 0 {
         return Err("--max-file-lines and --max-fn-lines must be positive".into());

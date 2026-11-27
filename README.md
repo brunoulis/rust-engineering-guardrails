@@ -41,7 +41,31 @@ rust-guardrails report . --profile engine --hot 'crates/sim/**' --deep --format 
 rust-guardrails report . --with clippy --criterion target/criterion --baseline before --candidate after --max-regression 5
 ```
 
-The report always says **what was checked and what was skipped**. It contains a summary matrix (dimension × severity), benchmark verdicts, and the plan. Each plan item gives its location, rule, confidence, why it matters, three options (*keep as is*, *minimal fix*, *structural*), whether to *characterize first*, verification commands, and a *done when* criterion. Formats: `text`, `markdown`, `json` (schema 2, additive context/baseline/verification fields), `sarif` (2.1.0). `--fail-on high` returns exit code 1 for CI; malformed requested inputs return 2.
+The report always says **what was checked and what was skipped**. It contains a summary matrix (dimension × severity), benchmark verdicts, and the plan. Each plan item gives its location, rule, confidence, why it matters, three options (*keep as is*, *minimal fix*, *structural*), whether to *characterize first*, verification commands, and a *done when* criterion. Formats: `text`, `agent`, `markdown`, `json` (schema 2, additive context/baseline/verification fields), `sarif` (2.1.0). `--fail-on high` returns exit code 1 for CI; malformed requested inputs return 2.
+
+`--format agent` is for coding agents: one line per analyzer (`PASS`/`FAIL`/`UNVERIFIED`/`N/A`), then medium-and-above findings grouped by rule and file as `sev rule file:lines -> minimal fix` (top 10 groups unless `--limit` is given), and a `fail-on` verdict line. Baseline-existing and exempt findings are counted but not listed. `--verbose` adds info findings, evidence, verification recommendations and limitations.
+
+## Done means `gate` passes
+
+```bash
+rust-guardrails gate .                       # all checks
+rust-guardrails gate . --skip test --format json
+```
+
+`gate` turns the rules the guide states in prose into checks. It prints one line per check; a failing check adds its first locations (`--limit N`) and a `fix:` line with the command or change to make. Exit 0 only when no check fails; a skipped check is reported as `skip`, never as `pass`.
+
+| Check | Fails when |
+| --- | --- |
+| `fmt` | `cargo fmt --all -- --check` reports a diff |
+| `clippy` | `cargo clippy --locked --workspace --all-targets -- -D warnings` fails |
+| `test` | `cargo test --locked --workspace --no-fail-fast` fails or runs zero tests |
+| `source` | the AST engine is unavailable or a production file could not be parsed (the syntactic checks would be incomplete) |
+| `unfinished` | production code contains `todo!` or `unimplemented!` |
+| `panic-in-result-fn` | `unwrap()`, `expect(..)` or `panic!` appears in a fn whose return type is `Result`/`*Result`, unless the line or the comment above the statement says `// INFALLIBLE: <why>` |
+| `unsafe-docs` | an unsafe block or `unsafe impl` lacks a `// SAFETY:` reason, or an `unsafe fn` lacks a `# Safety` doc |
+| `test-count` | the project has fewer test functions or asserts, or more `#[ignore]`d tests, than at the last passing gate |
+
+`fmt`, `clippy` and `test` build and **run** the target, so use `gate` on trusted code. `--cargo-arg ARG` forwards feature flags to Clippy and tests. The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It is recorded on the first passing gate and raised on every later one; a failing gate never lowers it. When fewer tests are intended, a person deletes the file and reruns `gate`. Counting is syntactic: `#[test]`-like attributes and `assert*!`/`debug_assert*!`/`prop_assert*!` in test code; tests generated inside macros such as `proptest!` are not counted, and a weakened assert that keeps its count is not detected.
 
 ## Layered analyzers: light core, opt-in depth
 
@@ -56,7 +80,7 @@ The report always says **what was checked and what was skipped**. It contains a 
 
 Build with `--no-default-features` for the zero-dependency Rust core (heuristic engine only). The AST engine's only dependencies are `syn` 2 and `proc-macro2`. Git is optional for ignore-aware inventory; the core runs with a visible filesystem fallback without it. Both engines share source and Cargo manifest selection.
 
-> **Security and side effects:** `clippy` and `llvm-lines` compile the target, so build scripts and proc-macros **execute**. Use them on trusted code only. They write build artifacts to the project's `target/` directory, as any cargo build does. Sources and `Cargo.lock` are never modified.
+> **Security and side effects:** `gate`, `clippy` and `llvm-lines` compile the target, so build scripts and proc-macros **execute**; `gate` also runs the target's tests. Use them on trusted code only. They write build artifacts to the project's `target/` directory, as any cargo build does, and `gate` writes its test-count baseline. Sources and `Cargo.lock` are never modified.
 
 `--fail-on SEVERITY` exits 1 when a finding reaches that severity **or when a requested analyzer failed**, because a gate must not pass on checks that did not run. With a baseline, findings must be new/escalated and non-exempt. Default source scope uses Git-selected files when available and otherwise reports filesystem fallback; `--include-ignored` requests the broader filesystem view. VCS/tool caches, child repositories, worktree stores and Cargo target/cache directories remain excluded. A module directory such as `src/build/` is scanned when selected. The report lists its selection policy and skipped directories.
 
