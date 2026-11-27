@@ -20,6 +20,7 @@ mod glob;
 mod json;
 mod legacy;
 mod model;
+mod project_rules;
 mod report;
 mod rules;
 mod sarif;
@@ -61,6 +62,15 @@ fn run() -> Result<i32, String> {
         Cmd::Help => println!("{}", cli::USAGE),
         Cmd::Version => println!("rust-guardrails {} (ast engine: {})", env!("CARGO_PKG_VERSION"), if scan::ast_available() { "yes" } else { "no" }),
         Cmd::Explain => explain(o.rule.as_deref())?,
+        Cmd::Rules => {
+            // `rules` used to be an undocumented alias of `explain`.
+            if !o.root.is_dir() {
+                if let Some(r) = rules::get(&o.root.to_string_lossy()) {
+                    return Err(format!("`rules` lists the project rules in {}; for the `{}` playbook run `rust-guardrails explain {}`", project_rules::FILE, r.id, r.id));
+                }
+            }
+            return project_rules::run(&o);
+        }
         Cmd::Topology => topology(&o)?,
         Cmd::Audit | Cmd::Triage => {
             let r = scan::run(&scan_config(&o)?)?;

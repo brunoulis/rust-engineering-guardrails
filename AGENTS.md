@@ -21,7 +21,7 @@ Ownership below means **component responsibility**, not an invented person or te
 | New detector or false positive | `tools/rust-guardrails/src/scan/`; `src/rules.rs` within that tool | Registry/playbook, model and source scope; unit regressions plus `tests/ast_precision.rs` or `tests/cli.rs` |
 | File selection or nested Cargo discovery | Tool `src/scope.rs`, `src/discovery.rs`, `src/scan/mod.rs` | Source and analyzer inventory; `tests/scope.rs`, `tests/discovery.rs`, `tests/ast_precision.rs` |
 | Config, debt baseline or exceptions | Tool `src/config.rs`, `src/baseline.rs`; `templates/rust-rails.toml` | `policies/project-profile.md`, `policies/continuous-refactoring.md`; `tests/config.rs`, `tests/baseline.rs` |
-| CLI, report or gate | Tool `src/cli.rs`, `src/main.rs`, `src/report.rs`, `src/gate.rs`, `src/sarif.rs`, `src/legacy.rs` | All format consumers, exit policy and fixtures; `tests/cli.rs`, `tests/gate.rs`, `tests/guardrails.rs` |
+| CLI, report or gate | Tool `src/cli.rs`, `src/main.rs`, `src/report.rs`, `src/gate.rs`, `src/project_rules.rs`, `src/sarif.rs`, `src/legacy.rs` | All format consumers, exit policy and fixtures; `tests/cli.rs`, `tests/gate.rs`, `tests/guardrails.rs` |
 | Imported security evidence or verification recommendations | Tool `src/security.rs`, `src/verification.rs` | `policies/security-supply-chain.md`, `references/verification-intelligence.md`; `tests/security_verification.rs` |
 | Shared family export | `contracts/`; tool `src/report.rs` | Five sibling exporters; `tests/guardrails.rs`; schema/version review |
 | Executable ownership/concurrency/FFI examples | `examples/` | Matching README, independent oracle and relevant CI job; commands below |

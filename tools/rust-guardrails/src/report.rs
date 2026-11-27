@@ -612,6 +612,9 @@ impl Report {
         use std::cmp::Reverse;
         let mut o = String::new();
         let _ = writeln!(o, "rust-guardrails report {} [{}]: {} files, engine={}", self.root, self.profile, self.files_scanned, self.engine);
+        if let Some(rules) = crate::project_rules::reminder(std::path::Path::new(&self.root)) {
+            let _ = writeln!(o, "{rules}");
+        }
         for run in &self.analyzers {
             let (status, detail) = self.selected_check_status(run);
             let detail = if verbose { detail.to_string() } else { crate::model::excerpt(detail, 90) };

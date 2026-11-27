@@ -20,6 +20,10 @@ Patch the implementation and focused tests together. For collection updates, see
 
 When the `rust-guardrails` auditor is available, the change is done only when `rust-guardrails gate .` passes. Act on each `FAIL` line and its `fix:`. Never delete `.rust-guardrails/gate-baseline.json`, add `#[ignore]` or drop asserts to pass: fewer tests need the user's decision. Write `// INFALLIBLE: <why>` only for a panic that cannot happen. For deliberate lint exceptions use `#[expect(lint, reason = "...")]`. For audit evidence use `rust-guardrails report . --format agent`.
 
+Before writing code, read the project rules (`rust-guardrails rules .`, or `rust/RULES.md`) and follow every one. When the user corrects how something must be done, add it at once in one sentence: `rust-guardrails rules . --add "<rule>"`.
+
+If three changes in a row do not reduce the failures (`gate` prints `stalled:`), stop editing. Show the user what still fails and ask: they may know the rule you are missing.
+
 In a rust-anything port (a crate with `rust-anything.json`), rust-anything's steps and scope govern: one unit at a time, write only `src/port.rs`, port the behavior as it is, and keep its recording, `known-diffs.jsonl` and approvals. Use this skill for the Rust quality of `port.rs`. Done means both `rust-anything gate <crate>` and `rust-guardrails gate <crate>` pass; ours leaves the generated bindings to rust-anything's gate.
 
 Use [the engineering guide](engineering-guide.md) for wider refactors, audits, FFI or performance investigations.

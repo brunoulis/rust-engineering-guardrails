@@ -1,3 +1,4 @@
+| Project rules (`rules`) | `src/project_rules.rs` | Shares `rust/RULES.md` and its bullet format with rust-anything; reminders in `src/gate.rs` and `src/report.rs`; `tests/gate.rs` |
 # Maintaining the rust-guardrails auditor
 
 These scoped instructions supplement [the repository instructions](../../AGENTS.md).

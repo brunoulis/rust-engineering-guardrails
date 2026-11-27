@@ -67,6 +67,17 @@ rust-guardrails gate . --skip test --format json
 
 `fmt`, `clippy` and `test` build and **run** the target, so use `gate` on trusted code. `--cargo-arg ARG` forwards feature flags to Clippy and tests. The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It is recorded on the first passing gate and raised on every later one; a failing gate never lowers it. When fewer tests are intended, a person deletes the file and reruns `gate`. Counting is syntactic: `#[test]`-like attributes and `assert*!`/`debug_assert*!`/`prop_assert*!` in test code; tests generated inside macros such as `proptest!` are not counted, and a weakened assert that keeps its count is not detected.
 
+### Project rules and stalled work
+
+```bash
+rust-guardrails rules .                                  # print the rules to follow
+rust-guardrails rules . --add "return typed errors in the public API, not String"
+```
+
+A correction the user makes once becomes a rule, so later changes and other agents keep it. Rules are `- ` bullets in `rust/RULES.md`, the same file and format as `rust-anything rules`. Run from a rust-anything bridge crate, the command uses the original repository's file, as rust-anything does. Prose and headings are kept as written, and adding an existing rule does nothing. When rules exist, `gate` and `report --format agent` print a one-line reminder.
+
+`gate` also notices when work goes in circles. It records how many failing items each run has (one per listed location) whenever the selected sources changed. Rerunning on unchanged code is not an attempt, and runs with a different set of checks are not compared. If three changes in a row do not get below the best earlier count, it prints `stalled:` and asks the agent to stop and show the user what still fails, the same rule as rust-anything's `trend.stalled`. JSON output carries `failing_items` and `stalled`. The history lives in `.rust-guardrails/gate-history.jsonl`; a `.gitignore` written next to it keeps it out of commits, and a passing gate deletes it.
+
 ## Using it with rust-anything
 
 [rust-anything](https://github.com/erkamyaman/rust-anything) ports code from other languages to Rust one unit at a time; this skill keeps the Rust it produces sound. Install both skills side by side: they have different names, commands (`rust-anything`, `rust-guardrails`) and state files (`rust-anything.json`, `.rust-anything/`; `.rust-rails.toml`, `.rust-guardrails/`).
@@ -74,6 +85,7 @@ rust-guardrails gate . --skip test --format json
 - In a bridge crate (`rust-anything.json` with a `rust-anything/bridge@N` schema beside `Cargo.toml`), `report` and `gate` skip the bindings rust-anything generates (`src/lib.rs`, `js.rs`, `pinned.rs`, `pyconv.rs`, `pynum.rs`, `rbconv.rs`, `utf16.rs`, `wire.rs`). The agent may not edit them, and `rust-anything gate` checks them. The `source` line and the report scope note give the count. `src/port.rs` and any other hand-written file are checked as usual.
 - The skill rules agree. Both tools use the same `// INFALLIBLE: <why>` marker (any nonempty reason), `// SAFETY:` comments, `#[expect(lint, reason = "...")]`, fmt/Clippy `-D warnings`, and a test ratchet. A port is done when both gates pass.
 - rust-anything decides the workflow: plan approval, the unit's end state, `src/port.rs` as the only file written, behavior kept bug for bug, and `known-diffs.jsonl` for intended differences. This skill's architecture and refactoring steps do not override it inside a port.
+- Corrections are shared: both tools read and append the same `rust/RULES.md` bullets, and stall detection follows the same three-changes rule.
 - `gate` never writes `Cargo.lock`. If it is missing or stale in a bridge crate, the `fix:` line points to `rust-anything build <crate>`, which writes it.
 - With zero unit tests, our `test` check fails and asks for tests in `src/port.rs`, as rust-anything's own guide does. Its recorded cases are not Rust tests.
 
@@ -90,7 +102,7 @@ rust-guardrails gate . --skip test --format json
 
 Build with `--no-default-features` for the zero-dependency Rust core (heuristic engine only). The AST engine's only dependencies are `syn` 2 and `proc-macro2`. Git is optional for ignore-aware inventory; the core runs with a visible filesystem fallback without it. Both engines share source and Cargo manifest selection.
 
-> **Security and side effects:** `gate`, `clippy` and `llvm-lines` compile the target, so build scripts and proc-macros **execute**; `gate` also runs the target's tests. Use them on trusted code only. They write build artifacts to the project's `target/` directory, as any cargo build does, and `gate` writes its test-count baseline. Sources and `Cargo.lock` are never modified.
+> **Security and side effects:** `gate`, `clippy` and `llvm-lines` compile the target, so build scripts and proc-macros **execute**; `gate` also runs the target's tests. Use them on trusted code only. They write build artifacts to the project's `target/` directory, as any cargo build does. `gate` writes only inside `.rust-guardrails/` (its baseline and run history), and `rules --add` writes only `rust/RULES.md`. Sources and `Cargo.lock` are never modified.
 
 `--fail-on SEVERITY` exits 1 when a finding reaches that severity **or when a requested analyzer failed**, because a gate must not pass on checks that did not run. With a baseline, findings must be new/escalated and non-exempt. Default source scope uses Git-selected files when available and otherwise reports filesystem fallback; `--include-ignored` requests the broader filesystem view. VCS/tool caches, child repositories, worktree stores and Cargo target/cache directories remain excluded. A module directory such as `src/build/` is scanned when selected. The report lists its selection policy and skipped directories.
 
@@ -102,6 +114,7 @@ At a root without Cargo.toml, metadata and requested build-backed analyzers disc
 rust-guardrails bench-compare --criterion target/criterion --baseline main --candidate new [--max-regression 5] [--format json]
 rust-guardrails explain                  # list every rule
 rust-guardrails explain spawn_in_loop    # playbook for one rule
+rust-guardrails rules .                  # project rules in rust/RULES.md (--add TEXT appends one)
 rust-guardrails audit  . --format json   # legacy candidate list (pre-1.0 schema 1 + "engine")
 rust-guardrails triage .                 # legacy per-file inspection queue
 rust-guardrails topology .               # raw cargo metadata --no-deps

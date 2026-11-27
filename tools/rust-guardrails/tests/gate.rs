@@ -198,3 +198,89 @@ fn agent_report_is_one_line_per_check_and_finding_group() {
     assert!(verbose.contains("\nLimitations:\n- The syntactic engine has no type information"), "{verbose}");
     assert!(verbose.len() > out.len());
 }
+
+// ---------------------------------------------------------------- project rules
+
+#[test]
+fn rules_are_bullets_shared_with_rust_anything() {
+    let p = Project::new("rules");
+    // A rules file rust-anything wrote: its header and prose are kept, its bullets are rules.
+    std::fs::create_dir_all(p.0.join("rust")).unwrap();
+    p.write("rust/RULES.md", "# Port rules\n\nBehavior the port must keep exactly.\n\n- keep trailing spaces in slugs\n");
+    let o = run(&["rules", p.path(), "--add", "  return typed errors,   not String  ", "--add", "keep trailing spaces in slugs"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    assert!(out.contains("added: return typed errors, not String\nalready present: keep trailing spaces in slugs\n2 project rule(s)"), "{out}");
+    let text = std::fs::read_to_string(p.0.join("rust/RULES.md")).unwrap();
+    assert_eq!(text, "# Port rules\n\nBehavior the port must keep exactly.\n\n- keep trailing spaces in slugs\n- return typed errors, not String\n");
+    let json = stdout(&run(&["rules", p.path(), "--format", "json"]));
+    assert!(json.contains("\"rules\":[\"keep trailing spaces in slugs\",\"return typed errors, not String\"],\"added\":[]"), "{json}");
+}
+
+#[test]
+fn rules_from_a_bridge_crate_go_to_the_original_repository() {
+    let p = Project::new("rules-bridge");
+    let krate = p.0.join("rust").join("textkit-rs");
+    std::fs::create_dir_all(&krate).unwrap();
+    std::fs::write(krate.join("Cargo.toml"), "[package]\nname = \"textkit-rs\"\n").unwrap();
+    std::fs::write(krate.join("rust-anything.json"), "{\"schema\":\"rust-anything/bridge@1\",\"root\":\"../..\"}").unwrap();
+    assert_eq!(run(&["rules", krate.to_str().unwrap(), "--add", "no allocation per item"]).status.code(), Some(0));
+    let text = std::fs::read_to_string(p.0.join("rust/RULES.md")).unwrap();
+    assert!(text.starts_with("# Rust rules\n") && text.ends_with("- no allocation per item\n"), "{text}");
+    assert!(!krate.join("rust").exists());
+}
+
+#[test]
+fn rules_command_guides_old_explain_alias_users() {
+    let o = run(&["rules", "clone_in_loop"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("rust-guardrails explain clone_in_loop"));
+    assert_eq!(run(&["report", ".", "--add", "x"]).status.code(), Some(2));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn gate_and_agent_report_remind_of_project_rules() {
+    let p = Project::new("rules-reminder");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    assert!(stdout(&p.gate(&[])).lines().all(|l| !l.starts_with("rules:")), "no reminder without rules");
+    run(&["rules", p.path(), "--add", "prefer iterators over index loops"]);
+    let line = "rules: 1 project rule(s) in rust/RULES.md; read them with `rust-guardrails rules` before editing";
+    assert!(stdout(&p.gate(&[])).contains(line));
+    assert!(stdout(&run(&["report", p.path(), "--no-metadata", "--format", "agent"])).contains(line));
+}
+
+// ---------------------------------------------------------------- stall detection
+
+#[test]
+#[cfg(feature = "ast")]
+fn three_changes_that_do_not_reduce_failures_stall_the_gate() {
+    let p = Project::new("stall");
+    p.write("tests/it.rs", TESTS);
+    let attempt = |n: usize| {
+        // Each attempt changes the code but keeps the same two unjustified panics.
+        p.write("src/lib.rs", &format!("pub fn parse(s: &str) -> Result<u8, String> {{\n    let _v = {n};\n    Ok(s.parse().unwrap())\n}}\npub fn other() -> Result<u8, String> {{\n    Ok(\"1\".parse().unwrap())\n}}\n"));
+        stdout(&p.gate(&[]))
+    };
+    for n in 1..=3 {
+        assert!(!attempt(n).contains("stalled:"), "attempt {n}");
+    }
+    // Rerunning without a change is not another attempt.
+    assert!(!stdout(&p.gate(&[])).contains("stalled:"));
+    let out = attempt(4);
+    assert!(
+        out.contains("stalled: the last 3 changes did not get below 2 failing item(s) (now 2); stop editing, show the user what still fails and ask how to proceed\ngate: FAIL"),
+        "{out}"
+    );
+    assert!(stdout(&p.gate(&["--format", "json"])).contains("\"failing_items\":2,\"stalled\":true"));
+    let history = p.0.join(".rust-guardrails").join("gate-history.jsonl");
+    assert!(history.is_file());
+    assert_eq!(std::fs::read_to_string(p.0.join(".rust-guardrails").join(".gitignore")).unwrap().lines().last(), Some("gate-history.jsonl"));
+    // Progress clears the stall; a pass clears the history.
+    p.write("src/lib.rs", "pub fn parse(s: &str) -> Result<u8, String> {\n    Ok(s.parse().unwrap())\n}\n");
+    assert!(!stdout(&p.gate(&[])).contains("stalled:"));
+    p.write("src/lib.rs", CLEAN_LIB);
+    assert_eq!(p.gate(&[]).status.code(), Some(0));
+    assert!(!history.exists());
+}

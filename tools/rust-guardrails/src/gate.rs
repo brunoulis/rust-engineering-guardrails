@@ -5,8 +5,9 @@
 //! `todo!`/`unimplemented!`, no unjustified panics in `Result` functions and no
 //! undocumented `unsafe`.
 //!
-//! `fmt`, `clippy` and `test` BUILD and RUN the project. The only file written is the
-//! test-count baseline, and only after a passing gate.
+//! `fmt`, `clippy` and `test` BUILD and RUN the project. The gate writes only inside
+//! `ROOT/.rust-guardrails/`: the test-count baseline after a passing gate, and a local
+//! run history (git-ignored there) that detects when changes stop reducing failures.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -131,13 +132,31 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     } else {
         "gate: PASS".to_string()
     };
+    // Each failing check counts once per listed location, so fixing one of three findings
+    // is progress even when the same checks still fail.
+    let failing: usize = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.details.len().max(1)).sum();
+    let attempted: Vec<&str> = checks.iter().filter(|c| c.status != Status::Skip).map(|c| c.id).collect();
+    let trend = track(o, scan_config, &attempted.join(","), failing);
+    let mut notes: Vec<String> = crate::project_rules::reminder(&o.root).into_iter().collect();
+    notes.extend(baseline_note.clone());
+    if let Some(t) = trend.as_ref().filter(|t| t.stalled) {
+        notes.push(format!(
+            "stalled: the last {STALL_AFTER} changes did not get below {} failing item(s) (now {failing}); stop editing, show the user what still fails and ask how to proceed",
+            t.best_before
+        ));
+    }
+    let stalled = trend.as_ref().is_some_and(|t| t.stalled);
     let limit = if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 5 };
-    let out = if o.format() == "json" { to_json(&checks, &verdict, &baseline_path, baseline_note.is_some()) } else { to_text(&checks, &verdict, baseline_note.as_deref(), limit) };
+    let out = if o.format() == "json" {
+        to_json(&checks, &verdict, &baseline_path, baseline_note.is_some(), &notes, stalled, failing)
+    } else {
+        to_text(&checks, &verdict, &notes, limit)
+    };
     crate::emit(o, &out)?;
     Ok(i32::from(!failed.is_empty()))
 }
 
-fn to_text(checks: &[Check], verdict: &str, baseline_note: Option<&str>, limit: usize) -> String {
+fn to_text(checks: &[Check], verdict: &str, notes: &[String], limit: usize) -> String {
     let mut o = String::new();
     for c in checks {
         let _ = writeln!(o, "{:<4}  {:<18} {}", c.status.as_str(), c.id, c.summary);
@@ -156,14 +175,14 @@ fn to_text(checks: &[Check], verdict: &str, baseline_note: Option<&str>, limit: 
     // Trailing spaces of empty summaries are noise for line-oriented readers.
     let mut o: String = o.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     o.push('\n');
-    if let Some(note) = baseline_note {
+    for note in notes {
         let _ = writeln!(o, "{note}");
     }
     let _ = writeln!(o, "{verdict}");
     o
 }
 
-fn to_json(checks: &[Check], verdict: &str, baseline_path: &Path, written: bool) -> String {
+fn to_json(checks: &[Check], verdict: &str, baseline_path: &Path, written: bool, notes: &[String], stalled: bool, failing: usize) -> String {
     let checks = checks
         .iter()
         .map(|c| {
@@ -181,6 +200,9 @@ fn to_json(checks: &[Check], verdict: &str, baseline_path: &Path, written: bool)
         ("schema_version", 1usize.into()),
         ("status", if verdict.starts_with("gate: PASS") { "PASS" } else { "FAIL" }.into()),
         ("verdict", verdict.into()),
+        ("failing_items", failing.into()),
+        ("stalled", stalled.into()),
+        ("notes", Value::Arr(notes.iter().map(|n| n.as_str().into()).collect())),
         ("checks", Value::Arr(checks)),
         ("baseline", obj([("path", baseline_path.to_string_lossy().into_owned().into()), ("written", written.into())])),
     ])
@@ -441,6 +463,85 @@ fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<St
     )
 }
 
+// ---------------------------------------------------------------- stall detection
+
+/// Changes in a row that do not reduce the failing items before `gate` calls the work
+/// stalled; the same rule as rust-anything's `trend.stalled`.
+const STALL_AFTER: usize = 3;
+/// Local run history, never committed (the directory gets its own `.gitignore` entry).
+const HISTORY: &str = "gate-history.jsonl";
+
+struct Trend {
+    stalled: bool,
+    best_before: usize,
+}
+
+/// Records this run when the selected sources changed since the previous one and returns
+/// the trend. Rerunning the gate on unchanged code is not another attempt, runs with a
+/// different set of executed checks are not compared, and a passing gate clears the history.
+fn track(o: &Opts, c: &ScanConfig, checks: &str, failing: usize) -> Option<Trend> {
+    let dir = o.root.join(".rust-guardrails");
+    let path = dir.join(HISTORY);
+    if failing == 0 {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    let sources = source_hash(o, c)?;
+    let mut runs: Vec<(String, usize)> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| json::parse(l).ok())
+        .filter(|v| v.str_of("checks") == checks)
+        .filter_map(|v| Some((v.str_of("sources").to_string(), v.get("failing")?.as_f64()? as usize)))
+        .collect();
+    match runs.last_mut() {
+        Some(last) if last.0 == sources => last.1 = failing,
+        _ => runs.push((sources, failing)),
+    }
+    let keep = runs.len().saturating_sub(10);
+    runs.drain(..keep);
+    let text: String = runs.iter().map(|(s, f)| obj([("checks", checks.into()), ("sources", s.as_str().into()), ("failing", (*f).into())]).to_json() + "\n").collect();
+    // History is a convenience: failing to write it must not change the gate's verdict.
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let ignore = dir.join(".gitignore");
+        if !ignore.exists() {
+            let _ = std::fs::write(&ignore, format!("# Local rust-guardrails gate history; the baseline next to it is committed.\n{HISTORY}\n"));
+        }
+        let _ = std::fs::write(&path, text);
+    }
+    Some(stall_trend(&runs.iter().map(|r| r.1).collect::<Vec<_>>()))
+}
+
+fn stall_trend(failing: &[usize]) -> Trend {
+    let n = failing.len();
+    let best_before = failing[..n.saturating_sub(STALL_AFTER)].iter().copied().min().unwrap_or(usize::MAX);
+    let stalled = n > STALL_AFTER && failing[n - STALL_AFTER..].iter().all(|f| *f >= best_before);
+    Trend { stalled, best_before }
+}
+
+/// FNV-1a over the selected sources and manifests, paths included, so any edit, rename or
+/// new file is a new attempt.
+fn source_hash(o: &Opts, c: &ScanConfig) -> Option<String> {
+    let inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored).ok()?;
+    let mut files: Vec<&std::path::PathBuf> = inventory.files.iter().collect();
+    files.sort();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for b in bytes {
+            hash = (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for path in files {
+        let rel = path.strip_prefix(&o.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        if crate::glob::any(&c.exclude, &rel) {
+            continue;
+        }
+        feed(rel.as_bytes());
+        feed(&std::fs::read(path).unwrap_or_default());
+    }
+    Some(format!("{hash:016x}"))
+}
+
 struct Baseline {
     files: BTreeMap<String, TestCounts>,
 }
@@ -504,6 +605,15 @@ mod tests {
         let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before }), Path::new("b.json"));
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: asserts 4 -> 3, ignored 0 -> 1"]);
+    }
+
+    #[test]
+    fn three_changes_without_fewer_failures_are_a_stall() {
+        assert!(!stall_trend(&[5, 6, 6]).stalled, "too few attempts");
+        assert!(!stall_trend(&[5, 6, 6, 4]).stalled, "the last change made progress");
+        assert!(stall_trend(&[5, 6, 5, 7]).stalled);
+        assert_eq!(stall_trend(&[9, 5, 6, 5, 7]).best_before, 5);
+        assert!(!stall_trend(&[9, 8, 7, 6, 5]).stalled);
     }
 
     #[test]

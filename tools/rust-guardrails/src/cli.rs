@@ -16,6 +16,7 @@ USAGE:
   rust-guardrails bench-compare [OPTIONS]          compare criterion/hyperfine results
   rust-guardrails topology      [ROOT]             raw `cargo metadata --no-deps` JSON
   rust-guardrails explain       [RULE]             playbook for a rule (no RULE: list rules)
+  rust-guardrails rules         [ROOT] [--add TEXT]  project rules (rust/RULES.md, shared with rust-anything)
 
 SOURCE OPTIONS (report, gate, audit, triage):
   --profile service|engine|library|ffi|prototype   (default service)
@@ -63,10 +64,16 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
   --cargo-arg ARG       extra argument for cargo clippy and cargo test (repeatable, e.g. --all-features)
   --gate-baseline FILE  test-count baseline (default ROOT/.rust-guardrails/gate-baseline.json);
                        rewritten after every passing gate. Delete it to accept fewer tests.
+  stalled               printed when 3 changes in a row did not reduce the failing items:
+                       stop and show the user what still fails (history: .rust-guardrails/)
+
+RULES (shared with rust-anything: one `- rule` bullet per line in REPO/rust/RULES.md):
+  rules [ROOT]          print the project rules; agents follow every one
+  --add TEXT            append a rule (repeatable; existing rules are not duplicated)
 
 `gate`, `clippy` and `llvm-lines` BUILD the project (build scripts and proc-macros execute;
 `gate` also runs its tests): use them on trusted code only. Nothing ever edits the audited
-sources; `gate` writes only its baseline file.";
+sources; `gate` writes only in ROOT/.rust-guardrails/ and `rules --add` only REPO/rust/RULES.md.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
@@ -77,6 +84,7 @@ pub enum Cmd {
     BenchCompare,
     Topology,
     Explain,
+    Rules,
     Help,
     Version,
 }
@@ -124,6 +132,7 @@ pub struct Opts {
     pub skip: Vec<String>,
     pub cargo_args: Vec<String>,
     pub gate_baseline: Option<PathBuf>,
+    pub add_rules: Vec<String>,
 }
 
 impl Opts {
@@ -170,6 +179,7 @@ impl Opts {
             skip: vec![],
             cargo_args: vec![],
             gate_baseline: None,
+            add_rules: vec![],
         }
     }
 
@@ -189,7 +199,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
         Some("triage") => Cmd::Triage,
         Some("bench-compare") => Cmd::BenchCompare,
         Some("topology") => Cmd::Topology,
-        Some("explain" | "rules") => Cmd::Explain,
+        Some("explain") => Cmd::Explain,
+        Some("rules") => Cmd::Rules,
         Some(other) => return Err(format!("unknown command: {other} (see --help)")),
     };
     let mut o = Opts::new(cmd);
@@ -249,6 +260,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--clippy-arg" => o.clippy_args.push(next(&mut args, &a)?),
             "--cargo-arg" => o.cargo_args.push(next(&mut args, &a)?),
             "--verbose" | "-v" => o.verbose = true,
+            "--add" => o.add_rules.push(next(&mut args, &a)?),
             "--gate-baseline" => o.gate_baseline = Some(PathBuf::from(next(&mut args, &a)?)),
             "--skip" => {
                 for s in next(&mut args, &a)?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -296,11 +308,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
 fn validate(o: &Opts) -> Result<(), String> {
     let formats: &[&str] = match o.cmd {
         Cmd::Report => &["text", "agent", "markdown", "md", "json", "sarif", "guardrails"],
-        Cmd::Gate | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
+        Cmd::Gate | Cmd::Rules | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
         _ => &["text"],
     };
     if !formats.contains(&o.format()) {
         return Err(format!("invalid --format for this command: {} (allowed: {})", o.format(), formats.join(", ")));
+    }
+    if o.cmd != Cmd::Rules && !o.add_rules.is_empty() {
+        return Err("--add is only supported by rules".into());
     }
     if o.cmd != Cmd::Gate && (!o.skip.is_empty() || !o.cargo_args.is_empty() || o.gate_baseline.is_some()) {
         return Err("--skip, --cargo-arg and --gate-baseline are only supported by gate".into());
