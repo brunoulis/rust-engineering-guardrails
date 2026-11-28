@@ -18,6 +18,10 @@ Before proposing to move one piece of a system to Rust, count how many times eac
 
 A fixed-size bounded pool can reduce per-frame allocations **if** buffer sizes and concurrency are stable; maintain backpressure and handle pool exhaustion explicitly. A long-lived worker pool prevents repeated OS-thread startup. But choosing more workers than available cores can worsen contention, cache pressure and latency. Measure single-thread vs pooled vs parallel, including end-to-end pipeline throughput.
 
+## Ports run through fast-anything or rust-anything
+
+A function under 2% of the run cannot change the whole run (Amdahl's law): do not port it. `fast-anything bench` and `fast-anything report`, or `rust-anything bench`, give the measured before and after for the handoff's `Perf` line; quote the tool, workload and machine it reports. A passing `verify`, `diff` or `gate` proves behavior, not speed.
+
 ## Benchmark protocol
 
 1. Identify workload, input size, build flags (`--release`), version, OS, CPU, power/thermal state, concurrent loads, memory and disk characteristics.

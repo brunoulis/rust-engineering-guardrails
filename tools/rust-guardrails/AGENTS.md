@@ -43,6 +43,10 @@ the chosen format. Follow that flow before changing a shared `Finding`.
 - `RUST_ANYTHING_GENERATED` in `src/scan/mod.rs` mirrors the `GENERATED` list in
   rust-anything's `src/gate.rs`; update both together. Only a `rust-anything/bridge@N`
   manifest marks files; `tests/gate.rs` keeps a front-door counterexample.
+- Keep the fast-anything detection (`scan::is_fast_anything_port`, the `.fast/ports/<id>/`
+  layout, recordings and `state.json` reads) in sync with fast-anything's `src/state.rs` and
+  `src/native.rs`, and the rust-anything detection with its `src/gate.rs` and `src/enable.rs`
+  (the `enable` block that `port-overlap` reads); a format change in either needs a fixture here.
 - Syntactic clone/allocation candidates remain contextual leads; `--hot` and profile
   changes do not create measured runtime facts. Unsafe documentation is medium
   review evidence, not proof of soundness or a blocker based on a token match.

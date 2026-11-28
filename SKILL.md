@@ -28,6 +28,8 @@ If three changes in a row do not reduce the failures (`gate` prints `stalled:`),
 
 In a rust-anything port (a crate with `rust-anything.json`), rust-anything's steps and scope govern: one unit at a time, write only `src/port.rs`, port the behavior as it is, and keep its recording, `known-diffs.jsonl` and approvals. Use this skill for the Rust quality of `port.rs`. Done means both `rust-anything gate <crate>` and `rust-guardrails gate <crate>` pass; ours leaves the generated bindings to rust-anything's gate.
 
+In a fast-anything port (a crate under `.fast/ports/<id>/`), its loop governs: read `TASK.md` and `rust/RULES.md`, write only `src/lib.rs` (Python, Node/TS) or `src/port.rs`, keep function and module names, never edit the recordings or the original function, and enable only after `fast-anything verify <id>` passes. Done means `fast-anything verify <id>` and `rust-guardrails gate .fast/ports/<id>` both pass. To choose: one hot pure function swapped in place, fast-anything; a unit, module, batch or whole app, or intended differences, rust-anything; never both for one function.
+
 Hand off in the [five-line format](references/agent-workflow.md#standard-deliverable): scope, change, checks, performance, risks; the full record is for deep refactors and risky changes. Use [the engineering guide](engineering-guide.md) for wider refactors, audits, FFI or performance investigations.
 
 ## References

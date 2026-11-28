@@ -86,9 +86,31 @@ A correction the user makes once becomes a rule, so later changes and other agen
 
 `gate` also notices when work goes in circles. It records how many failing items each run has (one per listed location) whenever the selected sources changed. Rerunning on unchanged code is not an attempt, and runs with a different set of checks are not compared. If three changes in a row do not get below the best earlier count, it prints `stalled:` and asks the agent to stop and show the user what still fails, the same rule as rust-anything's `trend.stalled`. JSON output carries `failing_items` and `stalled`. The history lives in `.rust-guardrails/gate-history.jsonl`; a `.gitignore` written next to it keeps it out of commits, and a passing gate deletes it.
 
-## Using it with rust-anything
+## Using it with rust-anything and fast-anything
 
-[rust-anything](https://github.com/erkamyaman/rust-anything) ports code from other languages to Rust one unit at a time; this skill keeps the Rust it produces sound. Install both skills side by side: they have different names, commands (`rust-anything`, `rust-guardrails`) and state files (`rust-anything.json`, `.rust-anything/`; `.rust-rails.toml`, `.rust-guardrails/`).
+[rust-anything](https://github.com/erkamyaman/rust-anything) ports code from other languages to Rust one unit at a time, and [fast-anything](https://github.com/EL4CTEO/fast-anything) swaps one hot function of a slow app for a Rust port verified on recorded calls; this skill keeps the Rust either produces sound. Install the skills side by side: they have different names, commands (`rust-anything`, `fast-anything`, `rust-guardrails`) and state files (`rust-anything.json`, `.rust-anything/`; `.fast/state.json`; `.rust-rails.toml`, `.rust-guardrails/`).
+
+Choose by the job. One hot pure function swapped in place: fast-anything. A unit, a module, a batch or a whole app, or intended differences from the original: rust-anything. Never both for one function. This skill is not a third way to port: it judges the Rust of both and of hand-written code.
+
+| | rust-anything | fast-anything | this skill / `rust-guardrails` |
+| --- | --- | --- | --- |
+| Use for | migrating a unit, a module or a whole app to Rust; batches; intended differences | swapping one hot pure function in place, verified on recorded calls with held-out cases | the Rust quality of every port and of hand-written Rust |
+| Ports live in | `<repo>/rust/<crate>/` (`rust-anything.json`, `bridge@N`) | `<project>/.fast/ports/<id>/` (`.fast/state.json`) | n/a |
+| Agent writes | `src/port.rs` only | `src/lib.rs` (Python, Node/TS) or `src/port.rs` (other languages) | n/a |
+| Proof | `rust-anything diff` / `gate` on `cases.jsonl` | `fast-anything verify` on `recordings.jsonl` + held-out calls | `rust-guardrails gate` on each crate |
+| Corrections | `rust/RULES.md` (`rules --add`) | none of its own: agents read `rust/RULES.md` (this skill) | `rust/RULES.md` (`rules --add`) |
+
+A port is done when its own tool's proof and `rust-guardrails gate <crate>` both pass: `rust-anything gate <crate>`, or `fast-anything verify <id>` and `rust-guardrails gate .fast/ports/<id>`.
+
+What `gate` leaves to each tool:
+
+- **rust-anything:** the generated bindings of a bridge crate (listed below).
+- **fast-anything:** a port is a crate under `.fast/ports/<id>/`. In a native-language port (one with `src/port.rs`) the generated glue `src/lib.rs` is left to `fast-anything verify`; in a Python or Node/TS port `src/lib.rs` is the agent's file and is checked as usual. The scope note counts both: `N production files parsed (K generated binding file(s) left to <tools>)`, with `rust-anything gate`, `fast-anything verify` or both.
+- **`test`:** in an extension crate of either tool (pyo3 with `extension-module`, or napi), a `cargo test` that fails only because the Python or Node host symbols cannot be linked skips that project with `extension module: cargo test cannot link it here; <tool command> is the proof`. Any other failure stays a FAIL, and a skip is not a pass.
+- **`recorded-literals`, `error-tests`:** fast-anything's `recordings.jsonl` (git-ignored, so read by path) counts like rust-anything's `cases.jsonl`. Recordings are not fixture-protected, because fast-anything re-records them.
+- **`port-overlap`:** FAIL when both tools have the same function enabled; the fix names `fast-anything disable <id>` and `rust-anything disable <crate dir>`. A function enabled in one tool and disabled in the other (moving between tools) passes with a note.
+- **`fast-anything-sync`:** FAIL when a port's recorded source text is no longer in its original, so the port no longer matches it. `fast-anything port <id>` re-records, then `fast-anything verify <id>`.
+- **`write-scope`:** both tools' `enable` edits the original module. With `gate.write_scope` set, include those files, or gate before enabling.
 
 - In a bridge crate (`rust-anything.json` with a `rust-anything/bridge@N` schema beside `Cargo.toml`), `report` and `gate` skip the bindings rust-anything generates (`src/lib.rs`, `js.rs`, `pinned.rs`, `pyconv.rs`, `pynum.rs`, `rbconv.rs`, `utf16.rs`, `wire.rs`). The agent may not edit them, and `rust-anything gate` checks them. The `source` line and the report scope note give the count. `src/port.rs` and any other hand-written file are checked as usual.
 - The skill rules agree. Both tools use the same `// INFALLIBLE: <why>` marker (any nonempty reason), `// SAFETY:` comments, `#[expect(lint, reason = "...")]`, fmt/Clippy `-D warnings`, and a test ratchet. A port is done when both gates pass.

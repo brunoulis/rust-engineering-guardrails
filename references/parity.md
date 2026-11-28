@@ -30,6 +30,15 @@ The differential test passes that case only with exactly `actual`. It fails once
 
 **Compare at equal configuration.** Record the feature and cfg set, target and profile beside each comparison, and compare the original and the port only under the same one. A difference seen under `--features x` says nothing about the default build. Each known difference may carry an optional `"cfg"` field (`"cfg": "default"`) naming the set it was observed under. For Cargo features, run `cargo hack --each-feature`, or `--feature-powerset --depth 2`, when installed; for one combination use `rust-guardrails gate --cargo-arg --features=x`. Never run every combination by default: the count grows exponentially.
 
+## Moving a function from fast-anything to rust-anything
+
+A fast-anything port that has outgrown one function (a module, a batch, intended differences) moves to rust-anything; the function is never enabled in both (`port-overlap` fails).
+
+1. `fast-anything disable <id>` switches the original back on.
+2. `rust-anything bridge <repo> <unit>` makes the crate. Start its `src/port.rs` from the verified `.fast/ports/<id>/src`, and keep the behavior as it is.
+3. Turn the fast recordings into rust-anything inputs: one `{"fn": "<func>", "args": ...}` line per line of `.fast/ports/<id>/recordings.jsonl` (keep `args`, drop `result`: rust-anything records the original's output itself), then `rust-anything record <crate dir> --inputs <file>`.
+4. `rust-anything diff <crate dir>` must pass before `rust-anything enable <crate dir>`. Intended differences go in `known-diffs.jsonl`, not in the code.
+
 ## Porting from TypeScript, Java, C++ or existing Rust
 
 Do **not** translate the original inheritance/object graph literally into one mutable Rust God object. First extract behavioral contracts, state transitions, data dependencies, error behavior and observable ordering. Preserve behavior while designing Rust ownership intentionally.
