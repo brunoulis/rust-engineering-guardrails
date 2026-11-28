@@ -104,6 +104,11 @@ pub fn count_tests(content: &str, test_file: bool) -> Result<TestCounts, String>
             let name = mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
             if self.test_depth > 0 && ["assert", "debug_assert", "prop_assert"].iter().any(|p| name.starts_with(p)) {
                 self.counts.asserts += 1;
+                match assertion_strength(&name, mac) {
+                    Some(true) => self.counts.strong += 1,
+                    Some(false) => self.counts.weak += 1,
+                    None => {}
+                }
             }
             visit::visit_macro(self, mac);
         }
@@ -115,6 +120,47 @@ pub fn count_tests(content: &str, test_file: bool) -> Result<TestCounts, String>
     let mut c = Counter { test_depth: usize::from(test_file || is_test_attr(&file.attrs)), counts: TestCounts::default() };
     c.visit_file(&file);
     Ok(c.counts)
+}
+
+/// Strength of one assertion macro: `Some(true)` pins a value, `Some(false)` proves little
+/// (`assert!(true)`, `is_ok()`-style checks, `matches!(x, Ok(_))`), `None` is neither.
+fn assertion_strength(name: &str, mac: &syn::Macro) -> Option<bool> {
+    if name.ends_with("_eq") || name.ends_with("_ne") {
+        return Some(true);
+    }
+    if !matches!(name, "assert" | "debug_assert" | "prop_assert") {
+        return None;
+    }
+    let args = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).ok()?;
+    match args.first()? {
+        Expr::Lit(l) if matches!(&l.lit, syn::Lit::Bool(b) if b.value) => Some(false),
+        Expr::MethodCall(m) if m.args.is_empty() && ["is_ok", "is_err", "is_some", "is_none"].iter().any(|n| m.method == n) => Some(false),
+        Expr::Macro(m) if m.mac.path.is_ident("matches") => {
+            let (pat, guarded) = (|input: ParseStream| {
+                input.parse::<Expr>()?;
+                input.parse::<Token![,]>()?;
+                let pat = syn::Pat::parse_multi_with_leading_vert(input)?;
+                let guarded = input.peek(Token![if]);
+                input.parse::<proc_macro2::TokenStream>()?;
+                Ok((pat, guarded))
+            })
+            .parse2(m.mac.tokens.clone())
+            .ok()?;
+            Some(guarded || !is_catch_all_pattern(&pat))
+        }
+        _ => None,
+    }
+}
+
+/// `_`, `None`, or `Ok(_)`/`Err(_)`/`Some(_)`: a pattern that accepts every value of a variant.
+fn is_catch_all_pattern(p: &syn::Pat) -> bool {
+    match p {
+        syn::Pat::Wild(_) => true,
+        syn::Pat::Ident(i) => i.ident == "None" && i.subpat.is_none(),
+        syn::Pat::Path(p) => p.path.is_ident("None"),
+        syn::Pat::TupleStruct(t) => ["Ok", "Err", "Some"].iter().any(|n| t.path.is_ident(n)) && t.elems.len() == 1 && matches!(t.elems[0], syn::Pat::Wild(_)),
+        _ => false,
+    }
 }
 
 /// Identifiers and literals of the test code in one file. Test regions are the whole file
@@ -1536,9 +1582,15 @@ mod tests {
     #[test]
     fn counts_tests_ignores_and_asserts_only_in_test_code() {
         let src = "fn prod() { assert!(ok); debug_assert!(ok); }\n#[cfg(test)]\nmod tests {\n    fn helper() { assert_eq!(1, 1); }\n    #[test]\n    fn a() { assert!(x); let f = || assert_ne!(1, 2); }\n    #[tokio::test]\n    #[ignore]\n    async fn b() { prop_assert!(y); }\n}\n";
-        assert_eq!(count_tests(src, false).unwrap(), TestCounts { tests: 2, asserts: 4, ignored: 1 });
-        assert_eq!(count_tests("fn helper() { assert!(x); }\n#[test]\nfn t() {}\n", true).unwrap(), TestCounts { tests: 1, asserts: 1, ignored: 0 });
+        assert_eq!(count_tests(src, false).unwrap(), TestCounts { tests: 2, asserts: 4, ignored: 1, strong: 2, weak: 0 });
+        assert_eq!(count_tests("fn helper() { assert!(x); }\n#[test]\nfn t() {}\n", true).unwrap(), TestCounts { tests: 1, asserts: 1, ignored: 0, strong: 0, weak: 0 });
         assert!(count_tests("fn broken(", false).is_err());
+    }
+
+    #[test]
+    fn classifies_strong_and_weak_assertions() {
+        let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(f(), 3);\n        assert!(matches!(g(), Err(E::Empty)));\n        assert!(h().is_ok());\n        assert!(matches!(h(), Ok(_)));\n        assert!(true);\n        assert!(x > 3);\n    }\n}\n";
+        assert_eq!(count_tests(src, false).unwrap(), TestCounts { tests: 1, asserts: 6, ignored: 0, strong: 2, weak: 3 });
     }
 
     #[test]

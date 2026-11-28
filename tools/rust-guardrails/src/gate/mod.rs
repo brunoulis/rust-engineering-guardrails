@@ -146,7 +146,13 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let mut baseline_note = None;
     if failed.is_empty() {
         if let (Some(Ok(counts)), Ok(fixtures)) = (&current, &protected) {
-            let next = Baseline { files: counts.clone(), known_diffs: known_total, fixtures: Some(fixtures.clone()), untested_errors: untested_errors.clone() };
+            let next = Baseline {
+                files: counts.clone(),
+                rated: counts.keys().cloned().collect(),
+                known_diffs: known_total,
+                fixtures: Some(fixtures.clone()),
+                untested_errors: untested_errors.clone(),
+            };
             if previous.as_ref() != Some(&next) {
                 next.write(&baseline_path)?;
                 baseline_note = Some(format!("baseline: wrote {}", baseline_path.display()));
@@ -465,7 +471,13 @@ fn count_tests(o: &Opts, c: &ScanConfig) -> Result<(BTreeMap<String, TestCounts>
 }
 
 fn total(files: &BTreeMap<String, TestCounts>) -> TestCounts {
-    files.values().fold(TestCounts::default(), |a, n| TestCounts { tests: a.tests + n.tests, asserts: a.asserts + n.asserts, ignored: a.ignored + n.ignored })
+    files.values().fold(TestCounts::default(), |a, n| TestCounts {
+        tests: a.tests + n.tests,
+        asserts: a.asserts + n.asserts,
+        ignored: a.ignored + n.ignored,
+        strong: a.strong + n.strong,
+        weak: a.weak + n.weak,
+    })
 }
 
 fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<String>>>, previous: Option<&Baseline>, path: &Path) -> Check {
@@ -476,21 +488,28 @@ fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<St
     };
     let now = total(current);
     let shown = format!("{} tests, {} asserts, {} ignored", now.tests, now.asserts, now.ignored);
+    let strength = format!("{} strong / {} weak", now.strong, now.weak);
     let Some(previous) = previous else {
-        return Check::pass("test-count", format!("{shown} (no baseline yet; recorded when the gate passes)"));
+        return Check::pass("test-count", format!("{shown}, {strength} (no baseline yet; recorded when the gate passes)"));
     };
     let before = total(&previous.files);
-    if now.tests >= before.tests && now.asserts >= before.asserts && now.ignored <= before.ignored {
-        return Check::pass("test-count", format!("{shown} (baseline {}/{}/{})", before.tests, before.asserts, before.ignored));
+    // Strength is compared over the files whose baseline recorded it; older baselines skip it.
+    let rated = total(&previous.files.iter().filter(|(f, _)| previous.rated.contains(*f)).map(|(f, n)| (f.clone(), *n)).collect());
+    let weaker = !previous.rated.is_empty() && (now.strong < rated.strong || now.weak > rated.weak);
+    if !weaker && now.tests >= before.tests && now.asserts >= before.asserts && now.ignored <= before.ignored {
+        return Check::pass("test-count", format!("{shown}, {strength} (baseline {}/{}/{})", before.tests, before.asserts, before.ignored));
     }
     let mut details = Vec::new();
     for (file, old) in &previous.files {
         let new = current.get(file).copied().unwrap_or_default();
         let mut changes = Vec::new();
+        let rated = previous.rated.contains(file);
         for (name, o, n, worse) in [
             ("tests", old.tests, new.tests, new.tests < old.tests),
             ("asserts", old.asserts, new.asserts, new.asserts < old.asserts),
             ("ignored", old.ignored, new.ignored, new.ignored > old.ignored),
+            ("strong asserts", old.strong, new.strong, rated && new.strong < old.strong),
+            ("weak asserts", old.weak, new.weak, rated && new.weak > old.weak),
         ] {
             if worse {
                 changes.push(format!("{name} {o} -> {n}"));
@@ -509,7 +528,7 @@ fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<St
         "test-count",
         format!("{shown}; last passing gate had {} tests, {} asserts, {} ignored", before.tests, before.asserts, before.ignored),
         details,
-        format!("restore the removed tests/asserts or the #[ignore]d test; if the reduction is intended, the user deletes {} and reruns gate", path.display()),
+        format!("restore the removed or weakened tests/asserts or the #[ignore]d test; if the reduction is intended, the user deletes {} and reruns gate", path.display()),
     )
 }
 
@@ -652,6 +671,9 @@ fn source_hash(o: &Opts, c: &ScanConfig) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Baseline {
     files: BTreeMap<String, TestCounts>,
+    /// Files whose entry recorded `strong`/`weak`; for the others those counts are unknown
+    /// (older baselines) and not compared.
+    rated: BTreeSet<String>,
     /// Entries in the selected `known-diffs.jsonl` files; `None` in older baselines.
     known_diffs: Option<usize>,
     /// Hashes of the protected fixtures and snapshots; `None` in older baselines.
@@ -687,10 +709,21 @@ impl Baseline {
             (Some(w), Some(h)) => (w, h),
         };
         for (file, hc) in h.files {
-            let e = w.files.entry(file).or_insert(hc);
+            let head_rated = h.rated.contains(&file);
+            let both_rated = head_rated && w.rated.contains(&file);
+            let present = w.files.contains_key(&file);
+            let e = w.files.entry(file.clone()).or_insert(hc);
             e.tests = e.tests.max(hc.tests);
             e.asserts = e.asserts.max(hc.asserts);
             e.ignored = e.ignored.min(hc.ignored);
+            if both_rated {
+                e.strong = e.strong.max(hc.strong);
+                e.weak = e.weak.min(hc.weak);
+            } else if head_rated && (!present || !w.rated.contains(&file)) {
+                e.strong = hc.strong;
+                e.weak = hc.weak;
+                w.rated.insert(file);
+            }
         }
         if let Some(hf) = h.fixtures {
             w.fixtures.get_or_insert_with(BTreeMap::new).extend(hf);
@@ -710,9 +743,16 @@ impl Baseline {
         let Some(Value::Obj(entries)) = v.get("files") else { return Err("files must be an object".into()) };
         let count = |v: &Value| v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize);
         let mut files = BTreeMap::new();
+        let mut rated = BTreeSet::new();
         for (file, counts) in entries {
             let n = |key: &str| counts.get(key).and_then(count).ok_or(format!("{file}: invalid {key}"));
-            files.insert(file.clone(), TestCounts { tests: n("tests")?, asserts: n("asserts")?, ignored: n("ignored")? });
+            let mut entry = TestCounts { tests: n("tests")?, asserts: n("asserts")?, ignored: n("ignored")?, strong: 0, weak: 0 };
+            if counts.get("strong").is_some() || counts.get("weak").is_some() {
+                entry.strong = n("strong")?;
+                entry.weak = n("weak")?;
+                rated.insert(file.clone());
+            }
+            files.insert(file.clone(), entry);
         }
         let fixtures = match v.get("fixtures") {
             Some(Value::Obj(f)) => {
@@ -726,12 +766,18 @@ impl Baseline {
             }
             _ => None,
         };
-        Ok(Baseline { files, known_diffs: v.get("known_diffs").and_then(count), fixtures, untested_errors })
+        Ok(Baseline { files, rated, known_diffs: v.get("known_diffs").and_then(count), fixtures, untested_errors })
     }
 
     fn write(&self, path: &Path) -> Result<(), String> {
         let t = total(&self.files);
-        let counts = |n: &TestCounts| obj([("tests", n.tests.into()), ("asserts", n.asserts.into()), ("ignored", n.ignored.into())]);
+        let counts = |n: &TestCounts, rated: bool| {
+            let mut fields = vec![("tests", n.tests.into()), ("asserts", n.asserts.into()), ("ignored", n.ignored.into())];
+            if rated {
+                fields.extend([("strong", n.strong.into()), ("weak", n.weak.into())]);
+            }
+            obj(fields)
+        };
         let doc = obj([
             ("tool", "rust-guardrails-gate".into()),
             ("schema_version", 1usize.into()),
@@ -740,8 +786,8 @@ impl Baseline {
                 "Written by `rust-guardrails gate` after a passing run. The committed version counts: to accept fewer tests or changed fixtures, commit a changed or deleted file."
                     .into(),
             ),
-            ("totals", counts(&t)),
-            ("files", obj(self.files.iter().map(|(f, n)| (f.as_str(), counts(n))))),
+            ("totals", counts(&t, !self.rated.is_empty())),
+            ("files", obj(self.files.iter().map(|(f, n)| (f.as_str(), counts(n, self.rated.contains(f)))))),
             ("known_diffs", self.known_diffs.map_or(Value::Null, Value::from)),
             ("fixtures", self.fixtures.as_ref().map_or(Value::Null, |f| obj(f.iter().map(|(k, h)| (k.as_str(), h.as_str().into()))))),
             ("untested_errors", self.untested_errors.as_ref().map_or(Value::Null, |u| Value::Arr(u.iter().map(|s| s.as_str().into()).collect()))),
@@ -766,12 +812,55 @@ mod tests {
     #[test]
     fn fewer_asserts_fail_and_name_the_file() {
         let mut before = BTreeMap::new();
-        before.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 4, ignored: 0 });
+        before.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 4, ignored: 0, strong: 0, weak: 0 });
         let mut now = BTreeMap::new();
-        now.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 3, ignored: 1 });
-        let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None, fixtures: None, untested_errors: None }), Path::new("b.json"));
+        now.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 3, ignored: 1, strong: 0, weak: 0 });
+        let c = test_count_check(
+            Some(&Ok(now)),
+            Some(&Baseline { files: before, rated: BTreeSet::new(), known_diffs: None, fixtures: None, untested_errors: None }),
+            Path::new("b.json"),
+        );
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: asserts 4 -> 3, ignored 0 -> 1"]);
+    }
+
+    fn counts_with(strong: usize, weak: usize) -> BTreeMap<String, TestCounts> {
+        BTreeMap::from([("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 3, ignored: 0, strong, weak })])
+    }
+
+    #[test]
+    fn weakened_assertions_fail() {
+        let before = Baseline { files: counts_with(2, 0), rated: BTreeSet::from(["tests/it.rs".to_string()]), known_diffs: None, fixtures: None, untested_errors: None };
+        let c = test_count_check(Some(&Ok(counts_with(1, 1))), Some(&before), Path::new("b.json"));
+        assert_eq!(c.status, Status::Fail);
+        assert_eq!(c.details, ["tests/it.rs: strong asserts 2 -> 1, weak asserts 0 -> 1"]);
+        assert_eq!(test_count_check(Some(&Ok(counts_with(3, 0))), Some(&before), Path::new("b.json")).status, Status::Pass);
+    }
+
+    #[test]
+    fn old_baselines_without_strength_pass() {
+        let json = r#"{"tool":"rust-guardrails-gate","schema_version":1,"files":{"tests/it.rs":{"tests":2,"asserts":3,"ignored":0}}}"#;
+        let before = Baseline::parse(json).unwrap();
+        assert!(before.rated.is_empty());
+        assert_eq!(test_count_check(Some(&Ok(counts_with(0, 3))), Some(&before), Path::new("b.json")).status, Status::Pass);
+    }
+
+    #[test]
+    fn merge_keeps_the_larger_strong_and_the_smaller_weak() {
+        let rated = |strong, weak| Baseline {
+            files: counts_with(strong, weak),
+            rated: BTreeSet::from(["tests/it.rs".to_string()]),
+            known_diffs: None,
+            fixtures: None,
+            untested_errors: None,
+        };
+        let unrated = Baseline { files: counts_with(0, 0), rated: BTreeSet::new(), known_diffs: None, fixtures: None, untested_errors: None };
+        let merged = Baseline::merge(Some(rated(1, 2)), Some(rated(2, 3))).unwrap();
+        assert_eq!(merged.files["tests/it.rs"].strong, 2);
+        assert_eq!(merged.files["tests/it.rs"].weak, 2);
+        let merged = Baseline::merge(Some(unrated.clone()), Some(rated(2, 0))).unwrap();
+        assert!(merged.rated.contains("tests/it.rs") && merged.files["tests/it.rs"].strong == 2);
+        assert!(Baseline::merge(Some(rated(2, 0)), Some(unrated)).unwrap().rated.contains("tests/it.rs"));
     }
 
     #[test]
@@ -786,11 +875,16 @@ mod tests {
     #[test]
     fn moving_tests_between_files_keeps_the_totals() {
         let mut before = BTreeMap::new();
-        before.insert("a.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
+        before.insert("a.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0, strong: 0, weak: 0 });
         let mut now = BTreeMap::new();
-        now.insert("b.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
+        now.insert("b.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0, strong: 0, weak: 0 });
         assert_eq!(
-            test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None, fixtures: None, untested_errors: None }), Path::new("b.json")).status,
+            test_count_check(
+                Some(&Ok(now)),
+                Some(&Baseline { files: before, rated: BTreeSet::new(), known_diffs: None, fixtures: None, untested_errors: None }),
+                Path::new("b.json")
+            )
+            .status,
             Status::Pass
         );
     }

@@ -64,7 +64,7 @@ fn shortcuts_fail_with_location_and_fix() {
         "FAIL  panic-in-result-fn 1 occurrence(s)\n      src/lib.rs:2 Ok(s.parse().unwrap())\n      fix: ",
         "FAIL  unsafe-docs        1 occurrence(s)\n      src/lib.rs:8 unsafe { *p }\n      fix: ",
         "skip  clippy             --skip\n",
-        "pass  test-count         2 tests, 3 asserts, 0 ignored (no baseline yet",
+        "pass  test-count         2 tests, 3 asserts, 0 ignored, 2 strong / 1 weak (no baseline yet",
         "gate: FAIL (unfinished, panic-in-result-fn, unsafe-docs)\n",
     ] {
         assert!(out.contains(line), "missing {line:?} in\n{out}");
@@ -91,13 +91,30 @@ fn weakened_tests_fail_against_the_last_passing_gate() {
     assert!(out.contains("\"status\":\"FAIL\""), "{out}");
     assert!(out.contains("\"tests/it.rs: asserts 3 -> 2, ignored 0 -> 1\""), "{out}");
     let recorded = std::fs::read_to_string(p.baseline()).unwrap();
-    assert!(recorded.contains("\"tests/it.rs\":{\"tests\":2,\"asserts\":3,\"ignored\":0}"), "a failing gate must not lower the baseline: {recorded}");
+    assert!(recorded.contains("\"tests/it.rs\":{\"tests\":2,\"asserts\":3,\"ignored\":0,\"strong\":2,\"weak\":1}"), "a failing gate must not lower the baseline: {recorded}");
 
     // More tests pass and raise the baseline.
-    p.write("tests/it.rs", &format!("{TESTS}#[test]\nfn c() {{\n    assert!(demo::parse(\"3\").is_ok());\n}}\n"));
+    p.write("tests/it.rs", &format!("{TESTS}#[test]\nfn c() {{\n    assert_eq!(demo::parse(\"3\"), Ok(3));\n}}\n"));
     let more = p.gate(&[]);
     assert_eq!(more.status.code(), Some(0), "{}", stdout(&more));
-    assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"totals\":{\"tests\":3,\"asserts\":4,\"ignored\":0}"));
+    assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"totals\":{\"tests\":3,\"asserts\":4,\"ignored\":0,\"strong\":3,\"weak\":1}"));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn replacing_assert_eq_by_is_ok_fails() {
+    let p = Project::new("weak-asserts");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    let first = p.gate(&[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stdout(&first));
+
+    p.write("tests/it.rs", &TESTS.replace("assert_eq!(demo::parse(\"1\"), Ok(1));", "assert!(demo::parse(\"1\").is_ok());"));
+    let weakened = p.gate(&[]);
+    let out = stdout(&weakened);
+    assert_eq!(weakened.status.code(), Some(1), "{out}");
+    assert!(out.contains("FAIL  test-count"), "{out}");
+    assert!(out.contains("tests/it.rs: strong asserts 2 -> 1, weak asserts 1 -> 2"), "{out}");
 }
 
 #[test]

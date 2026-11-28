@@ -107,6 +107,12 @@ pub struct TestCounts {
     pub asserts: usize,
     /// Test functions marked `#[ignore]`.
     pub ignored: usize,
+    /// Asserts that pin a value: `assert_eq!`/`assert_ne!` (also `debug_`/`prop_`) and
+    /// `assert!(matches!(x, P))` with a specific pattern.
+    pub strong: usize,
+    /// Asserts that prove little: `assert!(true)`, `assert!(x.is_ok())` (or `is_err`,
+    /// `is_some`, `is_none`) and `assert!(matches!(x, Ok(_)))` (or `Err(_)`, `Some(_)`, `None`, `_`).
+    pub weak: usize,
 }
 
 #[derive(Debug)]
