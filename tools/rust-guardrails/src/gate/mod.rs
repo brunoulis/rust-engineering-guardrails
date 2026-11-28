@@ -438,6 +438,11 @@ const EXTENSION_SKIP: &str = "extension module: cargo test cannot link it here; 
 fn host_symbol(s: &str) -> bool {
     let s = s.strip_prefix("__imp_").unwrap_or(s);
     let s = s.strip_prefix('_').unwrap_or(s);
+    // `PyInit_<module>` is the init function the extension itself defines; Python never provides
+    // it, so it is never an unresolved host symbol (nor a masking reference to one).
+    if s.starts_with("PyInit_") {
+        return false;
+    }
     s.strip_prefix("Py").and_then(|r| r.chars().next()).is_some_and(|c| c.is_ascii_uppercase() || c == '_') || s.starts_with("napi_")
 }
 
@@ -1012,13 +1017,17 @@ mod tests {
         assert!(!extension_link_failure("e.o : error LNK2019: símbolo externo my_helper sin resolver al que se hace referencia en la función PyInit_demo\n"));
         assert!(!extension_link_failure("Undefined symbols for architecture arm64:\n  \"_my_helper\", referenced from:\n      _PyInit_demo in demo.o\n"));
         assert!(!extension_link_failure("/usr/bin/ld: x.o: in function `PyInit_demo': undefined reference to `my_helper'\n"));
+        // Localized MSVC: a lowercase user symbol must not be skipped as prose.
+        assert!(!extension_link_failure("e.o : error LNK2019: símbolo externo helper sin resolver al que se hace referencia en la función PyInit_demo\n"));
+        assert!(extension_link_failure("e.o : error LNK2019: símbolo externo PyLong_FromLong sin resolver al que se hace referencia en la función PyInit_demo\n"));
+        assert!(!extension_link_failure("undefined reference to `PyInit_demo'\n"));
         // One host symbol and one of the crate's own, both unresolved.
         assert!(!extension_link_failure(&format!("{LINUX}undefined reference to `my_helper'\n")));
         assert!(!extension_link_failure("Undefined symbols for architecture arm64:\n  \"_PyErr_SetString\", referenced from:\n  \"_my_helper\", referenced from:\n"));
         // Several host symbols are fine.
         assert!(extension_link_failure(&format!("{LINUX}{NAPI}")));
         // `Py` alone does not make a host symbol.
-        for s in ["PyramidArea", "Python_init", "Pyx_helper", "_PyramidArea", "pyfoo", "napi", "Py"] {
+        for s in ["PyramidArea", "Python_init", "Pyx_helper", "_PyramidArea", "PyInit_demo", "__imp_PyInit_demo", "_PyInit_demo", "pyfoo", "napi", "Py"] {
             assert!(!host_symbol(s), "{s}");
         }
         for s in ["PyLong_FromLong", "__imp_PyUnicode_FromStringAndSize", "_PyErr_SetString", "napi_create_string_utf8", "Py_DecRef"] {
