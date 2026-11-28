@@ -198,8 +198,8 @@ pub fn extension_crate(dir: &Path) -> bool {
     let (mut pyo3_table, mut features_table) = (false, false);
     let (mut pyo3, mut extension_module) = (false, false);
     for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
-        if let Some(header) = line.strip_prefix('[') {
-            let name = header.trim_end_matches(']').trim();
+        if line.starts_with('[') {
+            let name = table_name(line);
             pyo3_table = name.ends_with("dependencies.pyo3");
             features_table = name == "features";
             if pyo3_table {
@@ -227,24 +227,36 @@ pub fn extension_crate(dir: &Path) -> bool {
     pyo3 && extension_module
 }
 
-/// The manifest in `dir` is a workspace root that lists members: a `[workspace]` table with a
-/// non-empty `members` array. An empty `[workspace]` (fast-anything writes one so its port is a
-/// crate of its own) lists none. Line-based like `extension_crate`.
+/// The table a `[...]` header line opens, without brackets or a trailing `# comment`.
+fn table_name(header: &str) -> &str {
+    header.split('#').next().unwrap_or("").trim().trim_start_matches('[').trim_end_matches(']').trim()
+}
+
+/// The manifest in `dir` is a workspace root with members: a `[workspace]` table with a non-empty
+/// `members` array, or a `[workspace]` table and a `path` dependency, which Cargo makes a member
+/// implicitly. An empty `[workspace]` (fast-anything writes one so its port is a crate of its own)
+/// has none. Line-based like `extension_crate`; `exclude` is not read and path dependencies outside
+/// the directory still count, so misses lean to "has members".
 pub fn declares_workspace_members(dir: &Path) -> bool {
     let Ok(text) = fs::read_to_string(dir.join("Cargo.toml")) else { return false };
-    let mut workspace = false;
+    let (mut table, mut workspace, mut members, mut path_dependency) = ("", false, false, false);
     for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
-        if let Some(header) = line.strip_prefix('[') {
-            workspace = header.trim_end_matches(']').trim() == "workspace";
+        if line.starts_with('[') {
+            table = table_name(line);
+            workspace |= table == "workspace";
             continue;
         }
         let Some((key, value)) = line.split_once('=') else { continue };
-        if workspace && key.trim() == "members" {
-            let value: String = value.chars().filter(|c| !c.is_whitespace()).collect();
-            return !value.starts_with("[]");
+        let (key, value): (&str, String) = (key.trim(), value.chars().filter(|c| !c.is_whitespace()).collect());
+        if table == "workspace" && key == "members" {
+            members = !value.starts_with("[]");
+        } else if table.ends_with("dependencies") {
+            path_dependency |= value.contains("{path=") || value.contains(",path=");
+        } else if table.contains("dependencies.") {
+            path_dependency |= key == "path";
         }
     }
-    false
+    workspace && (members || path_dependency)
 }
 
 /// Generated binding files among the selected manifests, with the tool that owns them:
@@ -700,6 +712,7 @@ mod generated_tests {
         let cases = [
             ("line", format!("{pkg}[dependencies]\npyo3 = {{ version = \"0.22\", features = [\"extension-module\"] }}\n"), true),
             ("table", format!("{pkg}[dependencies.pyo3]\nversion = \"0.22\"\nfeatures = [\"extension-module\"]\n"), true),
+            ("table-with-comment", format!("{pkg}[dependencies.pyo3] # host bindings\nversion = \"0.22\"\nfeatures = [\"extension-module\"]\n"), true),
             ("napi", format!("{pkg}[dependencies]\nnapi = \"2\"\nnapi-derive = \"2\"\n"), true),
             ("napi-table", format!("{pkg}[dependencies.napi]\nversion = \"2\"\n"), true),
             ("maturin", format!("{pkg}[dependencies]\npyo3 = \"0.22\"\n[features]\nextension-module = [\"pyo3/extension-module\"]\n"), true),

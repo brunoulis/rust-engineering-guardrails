@@ -1155,6 +1155,18 @@ mod tests {
         assert!(!skips_as_extension(&dir), "the members' tests would go unrun");
         std::fs::write(dir.join("Cargo.toml"), format!("[workspace]\nresolver = \"2\"\nmembers = [\n    \"core\",\n]\n\n{package}")).unwrap();
         assert!(!skips_as_extension(&dir));
+        std::fs::write(dir.join("Cargo.toml"), format!("{package}\n[workspace] # the root\nmembers = [\"core\"]\n")).unwrap();
+        assert!(!skips_as_extension(&dir), "a comment after the header still opens the table");
+        std::fs::write(dir.join("Cargo.toml"), format!("{package}\n[workspace]\nmembers = []  # none yet\n")).unwrap();
+        assert!(skips_as_extension(&dir));
+        // Cargo makes path dependencies members implicitly, with or without a `members` key.
+        let with_path = package.replace("[dependencies]\n", "[dependencies]\ncore = { path = \"core\" }\n");
+        std::fs::write(dir.join("Cargo.toml"), format!("{with_path}\n[workspace]\n")).unwrap();
+        assert!(!skips_as_extension(&dir), "the implicit member's tests would go unrun");
+        std::fs::write(dir.join("Cargo.toml"), format!("{package}\n[dev-dependencies.core]\npath = \"core\"\n\n[workspace]\nmembers = []\n")).unwrap();
+        assert!(!skips_as_extension(&dir));
+        std::fs::write(dir.join("Cargo.toml"), &with_path).unwrap();
+        assert!(skips_as_extension(&dir), "without `[workspace]` the crate is not a root: its tests are all `cargo test` runs");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
