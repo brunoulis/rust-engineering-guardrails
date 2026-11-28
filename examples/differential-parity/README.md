@@ -11,6 +11,8 @@ A port, or a refactor that preserves behavior, checked against the original's re
 cargo test --manifest-path examples/differential-parity/Cargo.toml --locked
 ```
 
+Set `PARITY_REDACT=1` to replace every value in a failure with its fingerprint (`len N hash H`: N characters of the value's compact JSON, H its FNV-1a 64 hash), so a failing diff can be shared without its data. Calls, paths and kinds stay visible.
+
 Every case must match exactly, except the listed ones, which must give exactly `actual`. A listed case that matches the original again fails ("remove the line"), and so does a line no recorded case uses. A forgotten exception therefore cannot hide a regression. Unlisted mismatches are grouped by where they first differ, largest group first, so one cause shows up as one line. The `compare` tests run each of those failures. `rust-guardrails gate` additionally checks each entry's fields and reason, and names the entries added since the last passing gate.
 
 `compare` returns a `Comparison` (`checked`, `matched`, `known`, `problems`), and a failure opens with the match rate (`7/11 cases match`), so the report says how much agrees and not only that something does not. The `slugify` cases show stage checkpoints: the recorded outcome holds each stage (`1-words`, `2-lower`, `3-slug`), keys sort in pipeline order, and the first difference names the first stage that diverges (`slugify at $.ok.2-lower`). Arrays report the path without an index, so a stage wrong for many words is one group.

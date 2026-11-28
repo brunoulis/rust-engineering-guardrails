@@ -53,14 +53,31 @@ struct Comparison {
     problems: Vec<String>,
 }
 
-/// Compares every recorded case with the Rust result. `_redact` is reserved for hiding case
-/// values in the report; it is not used yet.
+/// A stand-in for a value in a problem when redacting: its length and the FNV-1a 64 hash of its
+/// compact JSON text. Equal values give equal fingerprints, so a group keeps its members.
+fn fingerprint(v: &Value) -> String {
+    let text = v.to_string();
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("len {} hash {hash:016x}", text.chars().count())
+}
+
+/// Compares every recorded case with the Rust result. With `redact`, every value in a problem
+/// is shown as its fingerprint; calls, paths, and kinds stay visible.
 fn compare(
     cases: &str,
     known_diffs: &str,
     call: impl Fn(&str, &[Value]) -> Value,
-    _redact: bool,
+    redact: bool,
 ) -> Comparison {
+    let show = |v: &Value| {
+        if redact {
+            fingerprint(v)
+        } else {
+            v.to_string()
+        }
+    };
     let mut problems = Vec::new();
     let (mut matched, mut known_hits) = (0, 0);
     let parse = |file: &str, n: usize, line: &str| -> Option<Map<String, Value>> {
@@ -126,13 +143,17 @@ fn compare(
         let expected = Value::Object(case);
         let got = call(&name, &args);
         checked += 1;
-        let shown = format!(
-            "{name}({})",
-            Value::Array(args)
-                .to_string()
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-        );
+        let shown = if redact {
+            format!("{name}({})", fingerprint(&Value::Array(args)))
+        } else {
+            format!(
+                "{name}({})",
+                Value::Array(args)
+                    .to_string()
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+            )
+        };
         match known.iter_mut().find(|k| k.0 == id) {
             Some(k) => {
                 k.3 = true;
@@ -143,8 +164,10 @@ fn compare(
                     ));
                 } else if got != k.1 {
                     problems.push(format!(
-                        "known-diffs.jsonl:{}: {shown} now gives {got}, listed {}",
-                        k.2, k.1
+                        "known-diffs.jsonl:{}: {shown} now gives {}, listed {}",
+                        k.2,
+                        show(&got),
+                        show(&k.1)
                     ));
                 } else {
                     known_hits += 1;
@@ -154,8 +177,10 @@ fn compare(
                 let (path, kind) = first_difference(&expected, &got, "$".into());
                 let group = format!("{name} at {path}: {kind}");
                 let example = format!(
-                    "cases.jsonl:{} {shown}: original {expected}, Rust {got}",
-                    i + 1
+                    "cases.jsonl:{} {shown}: original {}, Rust {}",
+                    i + 1,
+                    show(&expected),
+                    show(&got)
                 );
                 mismatches.entry(group).or_insert_with(|| (0, example)).0 += 1;
             }
@@ -218,7 +243,8 @@ fn first_difference(expected: &Value, got: &Value, path: String) -> (String, Str
 fn rust_matches_the_original_except_known_diffs() {
     let cases = include_str!("../cases.jsonl");
     let known = include_str!("../known-diffs.jsonl");
-    let result = compare(cases, known, call, false);
+    let redact = std::env::var("PARITY_REDACT").is_ok_and(|v| v == "1");
+    let result = compare(cases, known, call, redact);
     let (checked, matched) = (result.checked, result.matched);
     assert!(
         result.problems.is_empty(),
@@ -339,4 +365,18 @@ fn match_rate_counts_matched_known_and_checked() {
     let result = compare(&cases, KNOWN, port, false);
     assert_eq!((result.checked, result.matched, result.known), (3, 1, 1));
     assert_eq!(result.problems.len(), 1, "{:?}", result.problems);
+}
+
+#[test]
+fn redacted_output_has_no_values() {
+    let cases = "{\"fn\": \"count_words\", \"args\": [\"secret value\"], \"ok\": 1}\n";
+    let port = |_: &str, _: &[Value]| json!({ "ok": 2 });
+    let problems = compare(cases, "", port, true).problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("count_words at $.ok: number"),
+        "{problems:?}"
+    );
+    assert!(problems[0].contains("len "), "{problems:?}");
+    assert!(!problems[0].contains("secret"), "{problems:?}");
 }
