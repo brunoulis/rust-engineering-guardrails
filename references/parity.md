@@ -28,6 +28,8 @@ The differential test passes that case only with exactly `actual`. It fails once
 
 **Compare without repeating effects.** A differential or shadow run must not write data, charge, send or call real services twice. Run the effect once in the reference path, and feed the new path recorded inputs and responses or fakes. A new path that performs effects is a second production system, not a comparison.
 
+**Compare at equal configuration.** Record the feature and cfg set, target and profile beside each comparison, and compare the original and the port only under the same one. A difference seen under `--features x` says nothing about the default build. Each known difference may carry an optional `"cfg"` field (`"cfg": "default"`) naming the set it was observed under. For Cargo features, run `cargo hack --each-feature`, or `--feature-powerset --depth 2`, when installed; for one combination use `rust-guardrails gate --cargo-arg --features=x`. Never run every combination by default: the count grows exponentially.
+
 ## Porting from TypeScript, Java, C++ or existing Rust
 
 Do **not** translate the original inheritance/object graph literally into one mutable Rust God object. First extract behavioral contracts, state transitions, data dependencies, error behavior and observable ordering. Preserve behavior while designing Rust ownership intentionally.

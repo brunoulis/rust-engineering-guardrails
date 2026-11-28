@@ -324,8 +324,11 @@ fn known_diffs_need_a_reason_and_new_ones_are_named() {
     let first = stdout(&p.gate(&[]));
     assert!(first.contains("pass  known-diffs        1 intended difference(s), each with a reason") && first.ends_with("gate: PASS (skipped: fmt, clippy, test)\n"), "{first}");
     assert!(!first.contains("added since"), "nothing to compare on the first passing gate: {first}");
-    p.write("known-diffs.jsonl", &format!("{KNOWN_DIFF}{}", KNOWN_DIFF.replace("[\"x\"]", "[\"z\"]")));
+    // An entry may also name the feature/cfg set it was compared under.
+    let with_cfg = KNOWN_DIFF.replace("[\"x\"]", "[\"z\"]").replace("\"reason\"", "\"cfg\": \"default\", \"reason\"");
+    p.write("known-diffs.jsonl", &format!("{KNOWN_DIFF}{with_cfg}"));
     let second = stdout(&p.gate(&[]));
+    assert!(second.contains("pass  known-diffs        2 intended difference(s), each with a reason"), "{second}");
     assert!(second.contains("known-diffs: 1 entry added since the last passing gate;"), "{second}");
     assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"known_diffs\":2"));
 }

@@ -3,7 +3,7 @@
 A port, or a refactor that preserves behavior, checked against the original's recorded behavior:
 
 - `cases.jsonl`: one recorded call per line, `{"fn", "args", "ok"}` or `{"fn", "args", "error"}` (rust-anything records this format).
-- `known-diffs.jsonl`: the differences the user approved, `{"fn", "args", "actual", "reason"}`.
+- `known-diffs.jsonl`: the differences the user approved, `{"fn", "args", "actual", "reason"}`, plus an optional `"cfg"` naming the feature/cfg set it was compared under (`"cfg": "default"`).
 - `tests/differential.rs`: the test. Copy it and change only `call`.
 - `tests/traps.rs`: the inputs that usually break ports (Turkish `İ`, the Kelvin sign, joiners, non-ASCII spaces and digits, `-0`, `NaN`, values past an integer's range), pinned in a table, plus two proptest properties.
 
