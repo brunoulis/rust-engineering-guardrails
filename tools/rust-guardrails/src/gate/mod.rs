@@ -21,6 +21,7 @@ use crate::json::{self, obj, Value};
 use crate::scan::{self, ScanConfig, TestCounts};
 
 mod integrity;
+mod tools;
 
 /// Checks `--skip` may omit. Source checks are cheap and cannot be skipped.
 pub const SKIPPABLE: &[&str] = &["fmt", "clippy", "test"];
@@ -121,6 +122,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let known = known_diffs_check(&o.root, &projects);
     let known_total = known.as_ref().map(|(_, n)| *n);
     checks.extend(known.map(|(check, _)| check));
+    checks.extend(tools::checks(&o.root, &scan_res.cargo_manifests));
     let protected = integrity::protected_files(o, scan_config);
     checks.extend(integrity::fixtures_check(&protected, previous.as_ref().and_then(|p| p.fixtures.as_ref()), &o.accept_fixtures));
     let mut untested_errors = None;

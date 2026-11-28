@@ -632,3 +632,81 @@ fn uncommitted_original_change_explains_the_exemption() {
     let out = stdout(&p.gate(&PORT_SYNC_ARGS));
     assert!(out.contains("commit with a `Port-Sync-Exempt: <why>` trailer and rerun with --base"), "{out}");
 }
+
+/// A repository that ports `slugify` with rust-anything (bridge crate `rust/textkit-rs`)
+/// and has fast-anything's state for the same function.
+#[cfg(feature = "ast")]
+fn two_tools(name: &str, ra_on: bool, fast_on: bool) -> Project {
+    let p = Project::new(name);
+    std::fs::create_dir_all(p.0.join("rust/textkit-rs")).unwrap();
+    std::fs::create_dir_all(p.0.join("src/textkit")).unwrap();
+    std::fs::create_dir_all(p.0.join(".fast")).unwrap();
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("rust/textkit-rs/Cargo.toml", "[package]\nname = \"textkit-rs\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    p.write(
+        "rust/textkit-rs/rust-anything.json",
+        "{\"schema\":\"rust-anything/bridge@1\",\"root\":\"../..\",\"language\":\"python\",\"exports\":[{\"name\":\"slugify\",\"file\":\"src/textkit/words.py\"}]}",
+    );
+    let block = if ra_on { "# >>> rust-anything: textkit-rs is on.\n# <<< rust-anything: textkit-rs\n" } else { "" };
+    p.write("src/textkit/words.py", &format!("{block}def slugify(s):\n    return s.lower()\n"));
+    p.write(
+        ".fast/state.json",
+        &format!(
+            "{{\"version\":3,\"ports\":{{\"slugify\":{{\"id\":\"slugify\",\"file\":\"src/textkit/words.py\",\"module\":\"textkit.words\",\"func\":\"slugify\",\"ext\":\"x\",\"crate_dir\":\".fast/ports/slugify\",\"recorded\":3,\"calls_seen\":3,\"verify\":null,\"enabled\":{fast_on},\"sources\":[\"def slugify(s):\\n    return s.lower()\"]}}}}}}"
+        ),
+    );
+    p
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn same_function_swapped_by_both_tools_fails() {
+    let p = two_tools("overlap-both", true, true);
+    let o = p.gate(&[]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("FAIL  port-overlap"), "{out}");
+    assert!(out.contains("rust/textkit-rs") && out.contains(".fast/ports/slugify"), "both crates are named:\n{out}");
+    assert!(out.contains("keep one: fast-anything disable <id>, or rust-anything disable <crate>"), "{out}");
+    assert!(out.contains("pass  fast-anything-sync"), "the original still holds the recorded source:\n{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn moving_a_function_between_tools_passes_with_a_note() {
+    let p = two_tools("overlap-move", false, true);
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("pass  port-overlap"), "{out}");
+    assert!(out.contains("src/textkit/words.py:slugify ported by both; only fast-anything is enabled"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn edited_original_marks_the_fast_port_stale() {
+    let p = two_tools("fast-stale", false, true);
+    p.write("src/textkit/words.py", "def slugify(s):\n    return s.upper()\n");
+    let o = p.gate(&[]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("FAIL  fast-anything-sync"), "{out}");
+    assert!(out.contains("fast-anything port <id> re-records it, then fast-anything verify <id>"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn a_malformed_fast_state_fails_naming_the_file() {
+    let p = two_tools("fast-malformed", false, true);
+    p.write(".fast/state.json", "{broken");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  fast-anything-sync"), "{out}");
+    assert!(out.contains(".fast/state.json: malformed"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn repositories_without_the_tools_see_no_new_line() {
+    let p = Project::new("no-tools");
+    p.write("src/lib.rs", CLEAN_LIB);
+    let out = stdout(&p.gate(&[]));
+    assert!(!out.contains("port-overlap") && !out.contains("fast-anything-sync"), "{out}");
+}
