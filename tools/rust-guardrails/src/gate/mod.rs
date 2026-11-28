@@ -23,6 +23,10 @@ use crate::scan::{self, ScanConfig, TestCounts};
 mod integrity;
 mod tools;
 
+/// Printed when the gate root is a fast-anything port or a rust-anything bridge crate.
+const CROSS_TOOL_NOTE: &str =
+    "cross-tool: port-overlap and fast-anything-sync do not run inside a port crate; when rust-anything and fast-anything are both used, `rust-guardrails gate <repository root>` must pass too";
+
 /// Checks `--skip` may omit. Source checks are cheap and cannot be skipped.
 pub const SKIPPABLE: &[&str] = &["fmt", "clippy", "test"];
 
@@ -122,7 +126,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let known = known_diffs_check(&o.root, &projects);
     let known_total = known.as_ref().map(|(_, n)| *n);
     checks.extend(known.map(|(check, _)| check));
-    checks.extend(tools::checks(&o.root, &scan_res.cargo_manifests));
+    checks.extend(tools::checks(&o.root, &scan_res.cargo_manifests, &scan_config.exclude));
     let protected = integrity::protected_files(o, scan_config);
     checks.extend(integrity::fixtures_check(&protected, previous.as_ref().and_then(|p| p.fixtures.as_ref()), &o.accept_fixtures));
     let mut untested_errors = None;
@@ -176,6 +180,10 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let trend = track(o, scan_config, &attempted.join(","), failing);
     let mut notes: Vec<String> = crate::project_rules::reminder(&o.root).into_iter().collect();
     notes.extend(baseline_note.clone());
+    // Inside one tool's crate the other tool's state is out of sight, so those checks never appear.
+    if o.root.canonicalize().is_ok_and(|r| r.ancestors().any(|d| scan::is_fast_anything_port(d) || scan::is_rust_anything_bridge(d))) {
+        notes.push(CROSS_TOOL_NOTE.to_string());
+    }
     if let (Some(now), Some(before)) = (known_total, previous.as_ref().and_then(|p| p.known_diffs)) {
         if now > before {
             notes.push(format!(
@@ -279,7 +287,7 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
         let (outcome, fix) = match id {
             "fmt" => (fmt(&o.root, project), format!("cargo fmt{manifest} --all")),
             "clippy" => (clippy(project, &o.cargo_args, prefix), format!("cargo clippy{manifest} --workspace --all-targets{extra} -- -D warnings")),
-            _ => match test(project, &o.cargo_args, o.repeat) {
+            _ => match test(&o.root, project, &o.cargo_args, o.repeat) {
                 Ok(Tested::Skipped(reason)) => {
                     skipped.push(if prefix.is_empty() { reason } else { format!("{}: {reason}", prefix.trim_end_matches('/')) });
                     continue;
@@ -407,14 +415,14 @@ enum Run {
     Skipped(String),
 }
 
-fn test(project: &Project, extra: &[String], repeat: usize) -> Result<Tested, Stop> {
+fn test(root: &Path, project: &Project, extra: &[String], repeat: usize) -> Result<Tested, Stop> {
     let runs = repeat.max(1);
     let mut failures: Vec<Vec<String>> = Vec::new();
     let (mut passed, mut failed) = (0, 0);
     for i in 0..runs {
         // A build failure (or zero tests) stops the repeats and is reported as a single run would.
         // An extension link failure shows on the first run and skips the project's remaining runs.
-        let (p, f, names) = match test_run(project, extra)? {
+        let (p, f, names) = match test_run(root, project, extra)? {
             Run::Counts(p, f, names) => (p, f, names),
             Run::Skipped(reason) => return Ok(Tested::Skipped(reason)),
         };
@@ -496,11 +504,23 @@ fn classify_test_failure(stderr: &str, proof: Option<&str>) -> Option<String> {
     proof.filter(|_| extension_link_failure(stderr)).map(|p| format!("{EXTENSION_SKIP}{p}"))
 }
 
-/// Who proves an extension crate: its tool's command, or its Python or Node host.
-fn extension_proof(fast_anything: bool, rust_anything: bool, manifest: &str, root: &Path) -> String {
-    if fast_anything {
-        let id = root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        format!("fast-anything verify {id} is the proof")
+/// An extension crate whose host link failure is left to its tool or host. A workspace root
+/// that is itself an extension crate is not: `cargo test --workspace` there also runs its
+/// members' tests, which a skip would leave unrun.
+fn skips_as_extension(dir: &Path) -> bool {
+    scan::extension_crate(dir) && !scan::declares_workspace_members(dir)
+}
+
+/// `cmd`, then `; <note>` when there is one.
+fn with_note(cmd: &str, note: Option<&str>) -> String {
+    note.map_or_else(|| cmd.to_string(), |n| format!("{cmd}; {n}"))
+}
+
+/// Who proves an extension crate: its tool's command (`fast_verify`: fast-anything's command and
+/// its note), or its Python or Node host.
+fn extension_proof(fast_verify: Option<(&str, Option<&str>)>, rust_anything: bool, manifest: &str) -> String {
+    if let Some((cmd, note)) = fast_verify {
+        with_note(&format!("{cmd} is the proof"), note)
     } else if rust_anything {
         let dir = manifest.strip_suffix("Cargo.toml").unwrap_or(manifest).trim_end_matches('/');
         format!("rust-anything gate {} is the proof", if dir.is_empty() { "." } else { dir })
@@ -514,9 +534,9 @@ fn left_to_their_tool(n: usize) -> String {
 }
 
 /// Hint for a project whose tests all passed with zero tests run.
-fn zero_tests_hint(rust_anything: bool, native_glue_port: Option<&str>) -> String {
-    if let Some(id) = native_glue_port {
-        format!("add a unit test in src/port.rs for an edge case you reasoned about; `fast-anything verify {id}` replays the recorded calls")
+fn zero_tests_hint(rust_anything: bool, native_glue_verify: Option<(&str, Option<&str>)>) -> String {
+    if let Some((cmd, note)) = native_glue_verify {
+        with_note(&format!("add a unit test in src/port.rs for an edge case you reasoned about; `{cmd}` replays the recorded calls"), note)
     } else if rust_anything {
         "add Rust unit tests for the cases you reason about in src/port.rs (the recorded cases are checked by `rust-anything gate`)".to_string()
     } else {
@@ -539,25 +559,27 @@ fn repeated(runs: &[Vec<String>], n: usize) -> Vec<String> {
 }
 
 /// One `cargo test` run: `(passed, failed, failing tests)`, or the outcome that stops the gate.
-fn test_run(project: &Project, extra: &[String]) -> Result<Run, Stop> {
+fn test_run(root: &Path, project: &Project, extra: &[String]) -> Result<Run, Stop> {
     let (ok, stdout, stderr) = command(project, &["test", "--locked", "--workspace", "--no-fail-fast"], extra, &[]).map_err(|e| (e, vec![], None))?;
     let (passed, failed) = stdout.lines().filter_map(|l| l.strip_prefix("test result: ")).fold((0usize, 0usize), |(p, f), l| {
         let n = |key: &str| l.split(';').find_map(|part| part.trim().strip_suffix(key)?.trim().rsplit(' ').next()?.parse::<usize>().ok()).unwrap_or(0);
         (p + n(" passed"), f + n(" failed"))
     });
+    let fast_verify = || scan::is_fast_anything_port(&project.root).then(|| tools::fast_port_command(root, &project.root, "verify"));
     if ok {
         if passed == 0 {
-            let id = project.root.file_name().map(|n| n.to_string_lossy().into_owned());
-            let glue = if scan::is_fast_anything_port(&project.root) && project.root.join("src").join("port.rs").is_file() { id.as_deref() } else { None };
-            let hint = zero_tests_hint(scan::is_rust_anything_bridge(&project.root), glue);
+            let glue = fast_verify().filter(|_| project.root.join("src").join("port.rs").is_file());
+            let hint = zero_tests_hint(scan::is_rust_anything_bridge(&project.root), glue.as_ref().map(|(c, n)| (c.as_str(), *n)));
             return Err(("0 tests ran".into(), vec![], Some(hint)));
         }
         return Ok(Run::Counts(passed, 0, vec![]));
     }
     let failures = failed_tests(&stdout);
     if failures.is_empty() {
-        let proof = scan::extension_crate(&project.root)
-            .then(|| extension_proof(scan::is_fast_anything_port(&project.root), scan::is_rust_anything_bridge(&project.root), &project.manifest, &project.root));
+        let proof = skips_as_extension(&project.root).then(|| {
+            let fast = fast_verify();
+            extension_proof(fast.as_ref().map(|(c, n)| (c.as_str(), *n)), scan::is_rust_anything_bridge(&project.root), &project.manifest)
+        });
         if let Some(reason) = classify_test_failure(&stderr, proof.as_deref()) {
             return Ok(Run::Skipped(reason));
         }
@@ -1057,15 +1079,16 @@ mod tests {
 
     #[test]
     fn extension_crates_of_no_tool_point_to_their_host() {
-        assert_eq!(extension_proof(false, false, "Cargo.toml", Path::new("x")), "test it through its host (Python or Node)");
-        assert_eq!(extension_proof(true, false, "Cargo.toml", Path::new("/p/.fast/ports/demo")), "fast-anything verify demo is the proof");
-        assert_eq!(extension_proof(false, true, "crates/br/Cargo.toml", Path::new("x")), "rust-anything gate crates/br is the proof");
-        assert_eq!(extension_proof(false, true, "Cargo.toml", Path::new("x")), "rust-anything gate . is the proof");
+        assert_eq!(extension_proof(None, false, "Cargo.toml"), "test it through its host (Python or Node)");
+        assert_eq!(extension_proof(Some(("fast-anything verify demo", None)), false, "Cargo.toml"), "fast-anything verify demo is the proof");
+        assert_eq!(extension_proof(Some(("fast-anything verify demo", Some("why"))), false, "Cargo.toml"), "fast-anything verify demo is the proof; why");
+        assert_eq!(extension_proof(None, true, "crates/br/Cargo.toml"), "rust-anything gate crates/br is the proof");
+        assert_eq!(extension_proof(None, true, "Cargo.toml"), "rust-anything gate . is the proof");
     }
 
     #[test]
     fn zero_tests_in_native_glue_ports_point_to_port_rs() {
-        let hint = zero_tests_hint(false, Some("demo"));
+        let hint = zero_tests_hint(false, Some(("fast-anything verify demo", None)));
         assert_eq!(hint, "add a unit test in src/port.rs for an edge case you reasoned about; `fast-anything verify demo` replays the recorded calls");
         assert!(zero_tests_hint(true, None).contains("rust-anything gate"));
         assert!(zero_tests_hint(false, None).contains("--skip test"));
@@ -1109,6 +1132,24 @@ mod tests {
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: strong asserts 2 -> 1, weak asserts 0 -> 1"]);
         assert_eq!(test_count_check(Some(&Ok(counts_with(3, 0))), Some(&before), Path::new("b.json")).status, Status::Pass);
+    }
+
+    #[test]
+    fn a_workspace_root_that_is_an_extension_crate_keeps_its_failure() {
+        let dir = std::env::temp_dir().join(format!("rust-guardrails-ext-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let package = "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n\n[dependencies]\npyo3 = { version = \"0.22\", features = [\"extension-module\"] }\n";
+        std::fs::write(dir.join("Cargo.toml"), package).unwrap();
+        assert!(skips_as_extension(&dir), "a lone extension crate is left to its host");
+        // fast-anything writes an empty `[workspace]` so the port is a crate of its own.
+        std::fs::write(dir.join("Cargo.toml"), format!("{package}\n[workspace]\n")).unwrap();
+        assert!(skips_as_extension(&dir));
+        std::fs::write(dir.join("Cargo.toml"), format!("{package}\n[workspace]\nmembers = [\"core\"]\n")).unwrap();
+        assert!(!skips_as_extension(&dir), "the members' tests would go unrun");
+        std::fs::write(dir.join("Cargo.toml"), format!("[workspace]\nresolver = \"2\"\nmembers = [\n    \"core\",\n]\n\n{package}")).unwrap();
+        assert!(!skips_as_extension(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

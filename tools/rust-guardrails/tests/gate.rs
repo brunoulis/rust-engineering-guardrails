@@ -573,7 +573,8 @@ fn extension_crate_is_left_to_its_tool_and_a_normal_crate_is_still_tested() {
     lock(&port);
     let out = stdout(&run(&["gate", port.to_str().unwrap(), "--skip", "fmt,clippy"]));
     assert!(out.contains("skip  test"), "{out}");
-    assert!(out.contains("fast-anything verify demo is the proof"), "{out}");
+    // No `.fast/state.json` here: the folder name stands in for the id, and the text says so.
+    assert!(out.contains("fast-anything -C ../../.. verify demo is the proof; the id is the port folder's name"), "{out}");
 }
 
 #[cfg(feature = "ast")]
@@ -633,6 +634,61 @@ fn uncommitted_original_change_explains_the_exemption() {
     assert!(out.contains("commit with a `Port-Sync-Exempt: <why>` trailer and rerun with --base"), "{out}");
 }
 
+/// The output has a check line (`<status>  <id> ...`) for `id`.
+#[cfg(feature = "ast")]
+fn has_check(out: &str, id: &str) -> bool {
+    out.lines().any(|l| ["pass", "FAIL", "skip"].iter().any(|s| l.strip_prefix(s).is_some_and(|r| r.split_whitespace().next() == Some(id))))
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn fast_state_under_an_excluded_directory_is_not_read() {
+    let p = Project::new("fast-excluded");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write(".rust-rails.toml", "schema_version = 1\n\n[scan]\nexclude = ['tests/fixtures/**']\n");
+    std::fs::create_dir_all(p.0.join("tests/fixtures/app/.fast")).unwrap();
+    p.write("tests/fixtures/app/.fast/state.json", "{broken");
+    let out = stdout(&p.gate(&[]));
+    assert!(!has_check(&out, "fast-anything-sync"), "an excluded fixture is not the repository's state:\n{out}");
+    std::fs::create_dir_all(p.0.join("app/.fast")).unwrap();
+    p.write("app/.fast/state.json", "{broken");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  fast-anything-sync") && out.contains("app/.fast/state.json: malformed"), "{out}");
+}
+
+/// fast-anything names a port's folder after its id with `:` replaced by `.`, and its commands
+/// run in the project (`-C`), which here is not the gate root.
+#[test]
+#[cfg(feature = "ast")]
+fn fast_anything_commands_name_the_real_id_and_the_project() {
+    let p = Project::new("fast-real-id");
+    for dir in ["rust/textkit-rs", "services/app/.fast"] {
+        std::fs::create_dir_all(p.0.join(dir)).unwrap();
+    }
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("rust/textkit-rs/Cargo.toml", "[package]\nname = \"textkit-rs\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    p.write(
+        "rust/textkit-rs/rust-anything.json",
+        "{\"schema\":\"rust-anything/bridge@1\",\"root\":\"../..\",\"crate_name\":\"textkit-rs\",\"language\":\"python\",\"exports\":[{\"name\":\"slugify\",\"file\":\"services/app/words.py\"}]}",
+    );
+    p.write("services/app/words.py", "# >>> rust-anything: textkit-rs is on.\n# <<< rust-anything: textkit-rs\ndef slugify(s):\n    return s.lower()\n");
+    p.write(
+        "services/app/.fast/state.json",
+        "{\"version\":3,\"ports\":{\"words:slugify\":{\"id\":\"words:slugify\",\"file\":\"words.py\",\"module\":\"words\",\"func\":\"slugify\",\"ext\":\"x\",\"crate_dir\":\".fast/ports/words.slugify\",\"recorded\":3,\"calls_seen\":3,\"verify\":null,\"enabled\":true,\"sources\":[\"def slugify(s):\\n    return s.lower()\"]}}}",
+    );
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("fix: keep one: fast-anything -C services/app disable words:slugify, or rust-anything disable rust/textkit-rs"), "{out}");
+    assert!(!out.contains("cross-tool:"), "{out}");
+    // Inside the bridge crate neither cross-tool check runs, and the gate says where they do.
+    let bridge = p.0.join("rust/textkit-rs");
+    let inside = stdout(&run(&["gate", bridge.to_str().unwrap(), "--skip", "fmt,clippy,test"]));
+    assert!(!has_check(&inside, "port-overlap") && inside.contains("cross-tool: port-overlap and fast-anything-sync do not run inside a port crate"), "{inside}");
+    p.write("services/app/words.py", "def slugify(s):\n    return s.upper()\n");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  fast-anything-sync"), "{out}");
+    assert!(out.contains("fast-anything -C services/app port words:slugify") && out.contains("fast-anything -C services/app verify words:slugify"), "{out}");
+}
+
 /// A repository that ports `slugify` with rust-anything (bridge crate `rust/textkit-rs`)
 /// and has fast-anything's state for the same function.
 #[cfg(feature = "ast")]
@@ -689,7 +745,7 @@ fn edited_original_marks_the_fast_port_stale() {
     let out = stdout(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains("FAIL  fast-anything-sync"), "{out}");
-    assert!(out.contains("fast-anything port <id> re-records it, then fast-anything verify <id>"), "{out}");
+    assert!(out.contains("fix: the original changed: fast-anything port slugify records it again; update the Rust, then fast-anything verify slugify"), "{out}");
 }
 
 #[test]

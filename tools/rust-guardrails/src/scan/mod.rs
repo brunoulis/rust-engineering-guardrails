@@ -227,6 +227,26 @@ pub fn extension_crate(dir: &Path) -> bool {
     pyo3 && extension_module
 }
 
+/// The manifest in `dir` is a workspace root that lists members: a `[workspace]` table with a
+/// non-empty `members` array. An empty `[workspace]` (fast-anything writes one so its port is a
+/// crate of its own) lists none. Line-based like `extension_crate`.
+pub fn declares_workspace_members(dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("Cargo.toml")) else { return false };
+    let mut workspace = false;
+    for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        if let Some(header) = line.strip_prefix('[') {
+            workspace = header.trim_end_matches(']').trim() == "workspace";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if workspace && key.trim() == "members" {
+            let value: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+            return !value.starts_with("[]");
+        }
+    }
+    false
+}
+
 /// Generated binding files among the selected manifests, with the tool that owns them:
 /// the rust-anything bridge crates' list, and the `src/lib.rs` glue of a fast-anything port
 /// that has a `src/port.rs` (Python and Node/TS ports have none: their `lib.rs` is the port).
