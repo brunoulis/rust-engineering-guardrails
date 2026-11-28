@@ -440,6 +440,12 @@ mod tests {
         assert_eq!(parse_state("{\"version\": 1}").unwrap(), []);
     }
 
+    #[test]
+    fn malformed_state_is_named() {
+        assert_eq!(parse_state("[]"), Err("not a JSON object".to_string()));
+        assert_eq!(parse_state("{\"ports\": {\"a\": {\"file\": \"x.py\"}}}"), Err("port `a` needs `file`, `func` and `enabled`".to_string()));
+    }
+
     const GO_FN: &str = "func Slug(s string) string {\n\treturn strings.ToLower(s)\n}";
 
     #[test]

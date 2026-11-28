@@ -24,6 +24,12 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 
 **Splitting a `cfg(...)` at commas misread `,test,` inside a quoted value.** Parse cfg predicates as syn metadata instead of splitting text.
 
+**The extension-module test classifier turned real failures into skips.** It took any host-looking token as the missing symbol (the referencing `PyInit_` function, macOS "referenced from" lines, translated MSVC messages) and skipped when any, not every, unresolved symbol was a host symbol. A failure becomes a skip only when every unresolved symbol, read from the symbol position, is a host symbol; keep mixed compile-plus-link and translated-linker counterexamples.
+
+**rust-anything's enabled marker was matched file-wide,** so every function sharing a file with an enabled unit counted as enabled. Tie another tool's markers to the unit they name.
+
+**Reading another tool's state without its own rules made every enabled port look stale.** fast-anything's staleness check ignores its own blocks inside an enabled function, so a plain text search flagged them all. Mirror the tool's normalization and name the source function it mirrors.
+
 ## Editing and history
 
 **A `perl -pi` diagnostic `print` ended up inside a source file,** and `git checkout` could not restore a file that was never committed. Edit with exact replacements; back up untracked files before an experiment, and check `git diff` after any scripted edit.
