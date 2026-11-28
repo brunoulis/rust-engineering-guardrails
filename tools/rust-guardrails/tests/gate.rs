@@ -461,3 +461,60 @@ fn repeat_catches_a_flaky_test() {
     assert!(out.contains("FAIL  test"), "{out}");
     assert!(out.contains("flaky — failed 2 of 3 runs (intermittent)"), "{out}");
 }
+
+#[cfg(feature = "ast")]
+fn port_sync_project(name: &str) -> Project {
+    let p = Project::new(name);
+    std::fs::create_dir_all(p.0.join("py")).unwrap();
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("py/app.py", "print(1)\n");
+    git(&p.0, &["init", "-q"]);
+    git(&p.0, &["add", "-A"]);
+    git(&p.0, &["commit", "-q", "-m", "start"]);
+    p
+}
+
+#[cfg(feature = "ast")]
+const PORT_SYNC_ARGS: [&str; 4] = ["--original", "py/*", "--port", "src/*"];
+
+#[test]
+#[cfg(feature = "ast")]
+fn original_change_without_port_change_fails() {
+    let p = port_sync_project("port-sync-fail");
+    p.write("py/app.py", "print(2)\n");
+    let out = stdout(&p.gate(&PORT_SYNC_ARGS));
+    assert!(out.contains("FAIL  port-sync"), "{out}");
+    assert!(out.contains("py/app.py: changed without a change under gate.port"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn changing_both_passes() {
+    let p = port_sync_project("port-sync-both");
+    p.write("py/app.py", "print(2)\n");
+    p.write("src/lib.rs", &format!("{CLEAN_LIB}// ported\n"));
+    let out = stdout(&p.gate(&PORT_SYNC_ARGS));
+    assert!(out.contains("pass  port-sync"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn exempt_commit_passes() {
+    let p = port_sync_project("port-sync-exempt");
+    p.write("py/app.py", "# note\nprint(1)\n");
+    git(&p.0, &["add", "-A"]);
+    git(&p.0, &["commit", "-q", "-m", "docs: comment", "-m", "Port-Sync-Exempt: comment-only change"]);
+    let mut args = PORT_SYNC_ARGS.to_vec();
+    args.extend(["--base", "HEAD~1"]);
+    let out = stdout(&p.gate(&args));
+    assert!(out.contains("pass  port-sync"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn uncommitted_original_change_explains_the_exemption() {
+    let p = port_sync_project("port-sync-explain");
+    p.write("py/app.py", "print(2)\n");
+    let out = stdout(&p.gate(&PORT_SYNC_ARGS));
+    assert!(out.contains("commit with a `Port-Sync-Exempt: <why>` trailer and rerun with --base"), "{out}");
+}

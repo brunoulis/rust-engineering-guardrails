@@ -34,6 +34,10 @@ Do **not** translate the original inheritance/object graph literally into one mu
 6. For ECS/arenas, define entity insertion/deletion and ID reuse semantics before replacing pointers. Use generational keys if stale IDs could be reused.
 7. On optimized paths, rerun exact parity and performance checks. Never delete failing golden cases to make benchmarks green.
 
+### Keep the original and the port in step
+
+While the original is still maintained, a change to it that never reaches the port silently ends the parity. Declare both sides in `[gate]` (`original = ['py/**']`, `port = ['src/**']`, or `--original` and `--port`) and `rust-guardrails gate` fails `port-sync` when a file under `original` changed against `--base` without any change under `port`. A change that really needs no port change (a comment, a docstring) goes in its own commit whose message has a `Port-Sync-Exempt: <why>` line; run the gate with `--base` set to the commit before it, since the default `HEAD` has no commits in range and uncommitted changes are never exempt. For a rust-anything port, `rust-anything map` lists which original units are ported, so use it to decide which `port` globs and units a changed original file affects.
+
 ## Additional checks by area
 
 - Rust/TS: `number` precision vs Rust integer widths, overflow/wrapping, sorted keys, JSON number/NaN behavior, timestamps, timezone, `null` vs absent.

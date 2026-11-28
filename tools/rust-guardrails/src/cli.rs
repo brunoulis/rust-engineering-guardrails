@@ -63,14 +63,17 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
           fixtures (snapshots/fixtures/cases.jsonl unchanged since the last passing gate),
           recorded-literals (3+ returned literals equal to values the tests expect, or code
           reading the recording), error-tests (new Err paths no test names), and when
-          configured pure-modules (#![forbid(unsafe_code)]) and write-scope (changed files)
+          configured pure-modules (#![forbid(unsafe_code)]) and write-scope (changed files) and port-sync (original changed without the port)
   --repeat N            run cargo test N times; a test failing in only some runs is reported as
                         intermittent (default 1)
   --skip LIST           omit checks: fmt,clippy,test (reported as skip, never as pass)
   --accept-fixture PATH protected file whose change the user approved (repeatable)
   --pure GLOB           module that must forbid unsafe code (repeatable; config gate.pure)
   --write-scope GLOB    files a change may touch (repeatable; config gate.write_scope)
-  --base REF            revision the write scope compares with (default HEAD)
+  --original GLOB       original's files (repeatable; config gate.original); with --port, a change
+                        to them needs a change under --port or a Port-Sync-Exempt commit trailer
+  --port GLOB           port's files (repeatable; config gate.port)
+  --base REF            revision the write scope and port sync compare with (default HEAD)
   --cargo-arg ARG       extra argument for cargo clippy and cargo test (repeatable, e.g. --all-features)
   --gate-baseline FILE  test-count baseline (default ROOT/.rust-guardrails/gate-baseline.json);
                        rewritten after every passing gate; its committed version counts too,
@@ -148,6 +151,10 @@ pub struct Opts {
     pub add_rules: Vec<String>,
     /// gate: globs a change may touch; empty means no write-scope check.
     pub write_scope: Vec<String>,
+    /// gate: globs of the original's files; with `port`, enables the port-sync check.
+    pub original: Vec<String>,
+    /// gate: globs of the port's files.
+    pub port: Vec<String>,
     /// gate: globs of modules that must carry `#![forbid(unsafe_code)]`.
     pub pure: Vec<String>,
     /// gate: fixture and snapshot globs to protect; `None` uses the defaults.
@@ -205,6 +212,8 @@ impl Opts {
             gate_baseline: None,
             add_rules: vec![],
             write_scope: vec![],
+            original: vec![],
+            port: vec![],
             pure: vec![],
             fixtures: None,
             base: None,
@@ -291,6 +300,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--verbose" | "-v" => o.verbose = true,
             "--add" => o.add_rules.push(next(&mut args, &a)?),
             "--write-scope" => o.write_scope.push(next(&mut args, &a)?),
+            "--original" => o.original.push(next(&mut args, &a)?),
+            "--port" => o.port.push(next(&mut args, &a)?),
             "--pure" => o.pure.push(next(&mut args, &a)?),
             "--base" => o.base = Some(next(&mut args, &a)?),
             "--accept-fixture" => o.accept_fixtures.push(next(&mut args, &a)?.replace('\\', "/")),
@@ -358,12 +369,14 @@ fn validate(o: &Opts) -> Result<(), String> {
         || !o.cargo_args.is_empty()
         || o.gate_baseline.is_some()
         || !o.write_scope.is_empty()
+        || !o.original.is_empty()
+        || !o.port.is_empty()
         || !o.pure.is_empty()
         || o.base.is_some()
         || o.repeat != 1
         || !o.accept_fixtures.is_empty();
     if o.cmd != Cmd::Gate && gate_only {
-        return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --write-scope, --pure, --base and --accept-fixture are only supported by gate".into());
+        return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --write-scope, --original, --port, --pure, --base and --accept-fixture are only supported by gate".into());
     }
     if o.max_file_lines == 0 || o.max_fn_lines == 0 {
         return Err("--max-file-lines and --max-fn-lines must be positive".into());

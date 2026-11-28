@@ -270,19 +270,24 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
     Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(|s| s.replace('\\', "/")).collect())
 }
 
-/// Every file changed against `--base` (default `HEAD`), staged or not, plus untracked files,
-/// must match `gate.write_scope`. Files the gate and `rules --add` write are exempt.
+/// Files changed against `--base` (default `HEAD`), staged or not, plus untracked files. Files
+/// the gate and `rules --add` write are left out.
+pub fn changed_files(o: &Opts) -> Result<BTreeSet<String>, String> {
+    let base = o.base.as_deref().unwrap_or("HEAD");
+    let mut files = git(&o.root, &["diff", "--name-only", "--relative", "-z", base, "--"])?;
+    files.extend(git(&o.root, &["ls-files", "--others", "--exclude-standard", "-z"])?);
+    let exempt = |f: &str| f.starts_with(".rust-guardrails/") || f.contains("/.rust-guardrails/") || f == "rust/RULES.md" || f.ends_with("/rust/RULES.md");
+    Ok(files.into_iter().filter(|f| !exempt(f)).collect())
+}
+
+/// Every changed file must match `gate.write_scope`.
 pub fn write_scope_check(o: &Opts) -> Option<Check> {
     if o.write_scope.is_empty() {
         return None;
     }
     let base = o.base.as_deref().unwrap_or("HEAD");
-    let changed = git(&o.root, &["diff", "--name-only", "--relative", "-z", base, "--"]).and_then(|mut tracked| {
-        tracked.extend(git(&o.root, &["ls-files", "--others", "--exclude-standard", "-z"])?);
-        Ok(tracked)
-    });
-    let changed: BTreeSet<String> = match changed {
-        Ok(c) => c.into_iter().collect(),
+    let changed = match changed_files(o) {
+        Ok(c) => c,
         Err(e) => {
             return Some(Check::fail(
                 "write-scope",
@@ -292,8 +297,6 @@ pub fn write_scope_check(o: &Opts) -> Option<Check> {
             ))
         }
     };
-    let exempt = |f: &str| f.starts_with(".rust-guardrails/") || f.contains("/.rust-guardrails/") || f == "rust/RULES.md" || f.ends_with("/rust/RULES.md");
-    let changed: Vec<&String> = changed.iter().filter(|f| !exempt(f)).collect();
     let outside: Vec<String> = changed.iter().filter(|f| !glob::any(&o.write_scope, f)).map(|f| format!("{f}: outside gate.write_scope")).collect();
     Some(if outside.is_empty() {
         Check::pass("write-scope", format!("{} changed file(s) against {base}, all within gate.write_scope", changed.len()))
@@ -305,6 +308,49 @@ pub fn write_scope_check(o: &Opts) -> Option<Check> {
             "revert those changes, or ask the user to widen gate.write_scope",
         )
     })
+}
+
+// ---------------------------------------------------------------- port in step
+
+const PORT_SYNC_FIX: &str = "change the port under gate.port too; or, if the original change needs no port change, commit with a `Port-Sync-Exempt: <why>` trailer and rerun with --base <the commit before it>";
+
+/// A change to the original must come with a change to the port, or with a commit in
+/// `<base>..HEAD` whose message has a `Port-Sync-Exempt: <reason>` line.
+pub fn port_sync_check(o: &Opts) -> Option<Check> {
+    if o.original.is_empty() || o.port.is_empty() {
+        return None;
+    }
+    let base = o.base.as_deref().unwrap_or("HEAD");
+    let fail = |summary: &str, detail: String| {
+        Some(Check::fail("port-sync", summary, vec![detail], "run gate inside a Git work tree with a valid --base, or remove gate.original and gate.port"))
+    };
+    let changed = match changed_files(o) {
+        Ok(c) => c,
+        Err(e) => return fail("changed files could not be listed", e),
+    };
+    let originals: Vec<&String> = changed.iter().filter(|f| glob::any(&o.original, f)).collect();
+    if originals.is_empty() {
+        return Some(Check::pass("port-sync", format!("no change under gate.original against {base}")));
+    }
+    if changed.iter().any(|f| glob::any(&o.port, f)) {
+        return Some(Check::pass("port-sync", format!("{} original file(s) changed together with the port", originals.len())));
+    }
+    let range = format!("{base}..HEAD");
+    let log = match Command::new("git").arg("-C").arg(&o.root).args(["log", "--format=%B", &range]).output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Ok(out) => return fail("commit messages could not be read", format!("git log {range}: {}", crate::analyzers::first_line(&String::from_utf8_lossy(&out.stderr)))),
+        Err(e) => return fail("commit messages could not be read", format!("cannot run git: {e}")),
+    };
+    let exempt = log.lines().any(|l| l.trim().strip_prefix("Port-Sync-Exempt:").is_some_and(|reason| !reason.trim().is_empty()));
+    if exempt {
+        return Some(Check::pass("port-sync", format!("{} original file(s) changed; exempted by a Port-Sync-Exempt trailer", originals.len())));
+    }
+    Some(Check::fail(
+        "port-sync",
+        format!("{} original file(s) changed without a port change", originals.len()),
+        originals.iter().map(|f| format!("{f}: changed without a change under gate.port")).collect(),
+        PORT_SYNC_FIX,
+    ))
 }
 
 #[cfg(test)]

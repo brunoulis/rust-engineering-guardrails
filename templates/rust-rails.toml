@@ -39,8 +39,12 @@ determinism = 'Replay the same input log and compare state digests'
 #   rust/RULES.md are exempt). pure: modules that must carry #![forbid(unsafe_code)].
 # fixtures: protected expected data (default: *.snap, */snapshots/*, */fixtures/*,
 #   */golden/*, */testdata/*, */cases.jsonl); [] disables the check.
+# original, port: a port in progress. A change under `original` needs a change under `port`
+#   or a commit in <base>..HEAD with a `Port-Sync-Exempt: <why>` line (both keys enable it).
 [gate]
 # write_scope = ['src/**', 'tests/**']
+# original = ['py/**']
+# port = ['src/**']
 # pure = ['src/domain/**']
 # fixtures = ['tests/golden/*', '*.snap']
 

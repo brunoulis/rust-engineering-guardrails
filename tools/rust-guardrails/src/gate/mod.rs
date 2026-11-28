@@ -140,6 +140,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     }
     checks.extend(integrity::pure_modules_check(o, scan_config));
     checks.extend(integrity::write_scope_check(o));
+    checks.extend(integrity::port_sync_check(o));
 
     let failed: Vec<&str> = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.id).collect();
     let skipped: Vec<&str> = checks.iter().filter(|c| c.status == Status::Skip).map(|c| c.id).collect();

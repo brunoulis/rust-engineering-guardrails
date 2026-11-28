@@ -84,7 +84,12 @@ pub fn apply(o: &mut Opts) -> Result<(), String> {
             }
         }
     }
-    for (key, flag, dest) in [("gate.write_scope", "--write-scope", &mut o.write_scope), ("gate.pure", "--pure", &mut o.pure)] {
+    for (key, flag, dest) in [
+        ("gate.write_scope", "--write-scope", &mut o.write_scope),
+        ("gate.original", "--original", &mut o.original),
+        ("gate.port", "--port", &mut o.port),
+        ("gate.pure", "--pure", &mut o.pure),
+    ] {
         if absent(flag) {
             if let Some(v) = c.values.get(key) {
                 // INFALLIBLE: parse() validated these keys as arrays of strings.
@@ -216,7 +221,7 @@ fn validate_value(key: &str, v: &Value) -> Result<(), String> {
         "schema_version" if v.as_f64() == Some(1.0) => Ok(()),
         "profile" => Profile::parse(string()?).map(|_| ()).ok_or("invalid profile".into()),
         "ci.fail_on" => Severity::parse(string()?).map(|_| ()).ok_or("invalid ci.fail_on severity".into()),
-        "scan.hot" | "scan.exclude" | "contracts.critical_paths" | "gate.write_scope" | "gate.pure" | "gate.fixtures" => {
+        "scan.hot" | "scan.exclude" | "contracts.critical_paths" | "gate.write_scope" | "gate.original" | "gate.port" | "gate.pure" | "gate.fixtures" => {
             if matches!(v, Value::Arr(a) if a.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty()))) {
                 Ok(())
             } else {
