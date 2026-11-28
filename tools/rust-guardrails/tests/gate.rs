@@ -163,11 +163,60 @@ fn rust_anything_generated_bindings_are_left_to_its_gate() {
     let o = p.gate(&[]);
     let out = stdout(&o);
     assert_eq!(o.status.code(), Some(0), "generated bindings the agent may not edit must not fail the gate:\n{out}");
-    assert!(out.contains("pass  source             1 production files parsed (2 rust-anything generated binding file(s) left to `rust-anything gate`)"), "{out}");
+    assert!(out.contains("pass  source             1 production files parsed (2 generated binding file(s) left to rust-anything gate)"), "{out}");
     assert!(out.contains("pass  test-count         1 tests, 1 asserts, 0 ignored"), "{out}");
     let report = stdout(&run(&["report", p.path(), "--no-metadata", "--format", "agent", "--verbose"]));
-    assert!(report.contains("2 rust-anything generated binding file(s) skipped (checked by `rust-anything gate`)"), "{report}");
+    assert!(report.contains("2 generated binding file(s) skipped (left to rust-anything gate)"), "{report}");
     assert!(!report.contains("src/pyconv.rs") && !report.contains("src/lib.rs"), "{report}");
+}
+
+/// A fast-anything port: `.fast/ports/demo/`, with `src/port.rs` for most languages (then
+/// `src/lib.rs` is generated glue) and without it for Python and Node/TS (`lib.rs` is the port).
+#[cfg(feature = "ast")]
+fn fast_anything_port(name: &str, with_port_rs: bool) -> Project {
+    let p = Project::new(name);
+    let src = p.0.join(".fast").join("ports").join("demo").join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.parent().unwrap().join("Cargo.toml"), "[package]\nname = \"demo-port\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(src.join("lib.rs"), "pub fn parse(s: &str) -> Result<u8, String> {\n    Ok(s.parse().unwrap())\n}\n").unwrap();
+    if with_port_rs {
+        std::fs::write(src.join("port.rs"), "pub fn double(n: u8) -> u8 {\n    n.wrapping_mul(2)\n}\n").unwrap();
+    }
+    p.write("src/lib.rs", CLEAN_LIB);
+    p
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn fast_anything_glue_is_left_to_it() {
+    let p = fast_anything_port("fa-glue", true);
+    let o = p.gate(&[]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(0), "generated glue the agent may not edit must not fail the gate:\n{out}");
+    assert!(out.contains("pass  source             2 production files parsed (1 generated binding file(s) left to fast-anything verify)"), "{out}");
+    let report = stdout(&run(&["report", p.path(), "--no-metadata", "--format", "agent", "--verbose"]));
+    assert!(report.contains("1 generated binding file(s) skipped (left to fast-anything verify)"), "{report}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn python_ports_are_checked() {
+    let p = fast_anything_port("fa-python", false);
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  panic-in-result-fn 1 occurrence(s)\n      .fast/ports/demo/src/lib.rs:2"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn both_tools_are_named_when_both_skip_files() {
+    let p = rust_anything_crate("ra-and-fa", "rust-anything/bridge@1", PORT);
+    let src = p.0.join(".fast").join("ports").join("demo").join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.parent().unwrap().join("Cargo.toml"), "[package]\nname = \"demo-port\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(src.join("lib.rs"), "pub fn raw() {}\n").unwrap();
+    std::fs::write(src.join("port.rs"), "pub fn double(n: u8) -> u8 {\n    n.wrapping_mul(2)\n}\n").unwrap();
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("(3 generated binding file(s) left to rust-anything gate and fast-anything verify)"), "{out}");
 }
 
 #[test]

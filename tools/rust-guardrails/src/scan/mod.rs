@@ -140,8 +140,10 @@ pub struct ScanResult {
     pub cargo_manifests: Vec<PathBuf>,
     /// Gate signals from the selected production files.
     pub gate_hits: Vec<GateHit>,
-    /// rust-anything generated binding files left out of the scan.
+    /// Generated binding files left out of the scan (rust-anything and fast-anything).
     pub generated_skipped: usize,
+    /// The tools that own the skipped files, for messages: see `generated_tools`.
+    pub generated_tools: String,
 }
 
 pub fn ast_available() -> bool {
@@ -172,14 +174,81 @@ pub fn is_rust_anything_bridge(dir: &Path) -> bool {
             .is_some_and(|v| v.str_of("schema").starts_with("rust-anything/bridge@"))
 }
 
-/// Generated binding files of the rust-anything bridge crates among the selected manifests.
-pub fn rust_anything_generated(manifests: &[PathBuf]) -> BTreeSet<PathBuf> {
-    manifests
+/// The tool that owns a generated binding file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GeneratedBy {
+    RustAnything,
+    FastAnything,
+}
+
+/// A fast-anything port crate: `<project>/.fast/ports/<id>/` with a `Cargo.toml`.
+pub fn is_fast_anything_port(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file()
+        && dir.parent().is_some_and(|ports| ports.file_name().is_some_and(|n| n == "ports") && ports.parent().and_then(Path::file_name).is_some_and(|n| n == ".fast"))
+}
+
+/// Crates that build a Python or Node extension module: `pyo3` with `extension-module` on
+/// its dependency line or table, or `napi`. Line-based reading of `Cargo.toml` (no TOML
+/// parser): a `pyo3` table's features are looked for in the lines up to the next table
+/// header; features set through `[workspace.dependencies]` inheritance or on a `pyo3` line
+/// split over several lines are not seen. Misses lean to "not an extension crate".
+#[cfg(test)] // Task 8 consumes it; drop this attribute there (a bin crate flags it dead until then).
+pub fn extension_crate(dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("Cargo.toml")) else { return false };
+    let mut pyo3_table = false;
+    let (mut pyo3, mut extension_module) = (false, false);
+    for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        if let Some(header) = line.strip_prefix('[') {
+            let name = header.trim_end_matches(']').trim();
+            pyo3_table = name.ends_with("dependencies.pyo3");
+            if pyo3_table {
+                pyo3 = true;
+            }
+            if name.ends_with("dependencies.napi") {
+                return true;
+            }
+            continue;
+        }
+        let key = line.split(['=', '.']).next().map_or("", str::trim);
+        if key == "napi" {
+            return true;
+        }
+        if key == "pyo3" {
+            pyo3 = true;
+            extension_module |= line.contains("extension-module");
+        } else if pyo3_table {
+            extension_module |= line.contains("extension-module");
+        }
+    }
+    pyo3 && extension_module
+}
+
+/// Generated binding files among the selected manifests, with the tool that owns them:
+/// the rust-anything bridge crates' list, and the `src/lib.rs` glue of a fast-anything port
+/// that has a `src/port.rs` (Python and Node/TS ports have none: their `lib.rs` is the port).
+pub fn generated_bindings(manifests: &[PathBuf]) -> BTreeMap<PathBuf, GeneratedBy> {
+    let mut out = BTreeMap::new();
+    for dir in manifests.iter().filter_map(|m| m.parent()) {
+        if is_rust_anything_bridge(dir) {
+            out.extend(RUST_ANYTHING_GENERATED.iter().map(|name| (dir.join("src").join(name), GeneratedBy::RustAnything)));
+        } else if is_fast_anything_port(dir) && dir.join("src").join("port.rs").is_file() {
+            out.insert(dir.join("src").join("lib.rs"), GeneratedBy::FastAnything);
+        }
+    }
+    out
+}
+
+/// `rust-anything gate`, `fast-anything verify`, or both, for the tools that own skipped files.
+pub fn generated_tools<'a>(owners: impl IntoIterator<Item = &'a GeneratedBy>) -> String {
+    let owners: BTreeSet<_> = owners.into_iter().collect();
+    let names: Vec<_> = owners
         .iter()
-        .filter_map(|m| m.parent())
-        .filter(|dir| is_rust_anything_bridge(dir))
-        .flat_map(|dir| RUST_ANYTHING_GENERATED.iter().map(move |name| dir.join("src").join(name)))
-        .collect()
+        .map(|o| match o {
+            GeneratedBy::RustAnything => "rust-anything gate",
+            GeneratedBy::FastAnything => "fast-anything verify",
+        })
+        .collect();
+    names.join(" and ")
 }
 
 /// `tests/` and `benches/` directories hold integration tests and benchmarks.
@@ -399,15 +468,17 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
     let mut scanned_files = Vec::new();
     let mut test_files_skipped = 0usize;
     let mut fallbacks = 0usize;
-    let generated = rust_anything_generated(&cargo_manifests);
+    let generated = generated_bindings(&cargo_manifests);
     let mut generated_skipped = 0usize;
+    let mut skipped_by = BTreeSet::new();
     for path in inventory.files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let rel = path.strip_prefix(&c.root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         if glob::any(&c.exclude, &rel) {
             continue;
         }
-        if generated.contains(&path) {
+        if let Some(owner) = generated.get(&path) {
             generated_skipped += 1;
+            skipped_by.insert(*owner);
             continue;
         }
         if !c.include_tests && is_test_path(&rel) {
@@ -437,8 +508,9 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         let hot = glob::any(&c.hot, &rel);
         scanned_files.push(Scanned { rel, hot, lines: content.lines().count(), scan, extra });
     }
+    let generated_tools = generated_tools(&skipped_by);
     if generated_skipped > 0 {
-        inventory.note.push_str(&format!("; {generated_skipped} rust-anything generated binding file(s) skipped (checked by `rust-anything gate`)"));
+        inventory.note.push_str(&format!("; {generated_skipped} generated binding file(s) skipped (left to {generated_tools})"));
     }
     // Drop test-only files now that every out-of-line `#[cfg(test)] mod` is known.
     let (target_roots, uncertain_targets) = production_roots(&c.root, &cargo_manifests, &scanned_files);
@@ -514,6 +586,7 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         cargo_manifests,
         gate_hits,
         generated_skipped,
+        generated_tools,
     })
 }
 
@@ -582,5 +655,46 @@ pub fn adjust_for_profile(p: Profile, f: &mut Finding) {
         (Profile::Ffi, "unsafe_impl" | "transmute" | "unsafe_keyword") => raise(f),
         (Profile::Prototype, _) if f.category == Category::Quality && f.severity == Severity::Medium => f.severity = Severity::Info,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+
+    fn crate_with(name: &str, manifest: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rust-guardrails-ext-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        dir
+    }
+
+    #[test]
+    fn extension_crate_detects_pyo3_and_napi() {
+        let pkg = "[package]\nname = \"x\"\n";
+        let cases = [
+            ("line", format!("{pkg}[dependencies]\npyo3 = {{ version = \"0.22\", features = [\"extension-module\"] }}\n"), true),
+            ("table", format!("{pkg}[dependencies.pyo3]\nversion = \"0.22\"\nfeatures = [\"extension-module\"]\n"), true),
+            ("napi", format!("{pkg}[dependencies]\nnapi = \"2\"\nnapi-derive = \"2\"\n"), true),
+            ("napi-table", format!("{pkg}[dependencies.napi]\nversion = \"2\"\n"), true),
+            ("plain-pyo3", format!("{pkg}[dependencies]\npyo3 = \"0.22\"\n"), false),
+            ("table-then-other", format!("{pkg}[dependencies.pyo3]\nversion = \"0.22\"\n[dependencies.serde]\nfeatures = [\"extension-module\"]\n"), false),
+            ("commented", format!("{pkg}[dependencies]\n# pyo3 = {{ features = [\"extension-module\"] }}\n"), false),
+            ("neither", format!("{pkg}[dependencies]\nserde = \"1\"\n"), false),
+        ];
+        for (name, manifest, expected) in cases {
+            let dir = crate_with(name, &manifest);
+            assert_eq!(extension_crate(&dir), expected, "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+        assert!(!extension_crate(Path::new("does-not-exist")));
+    }
+
+    #[test]
+    fn tools_are_named_in_order() {
+        use GeneratedBy::*;
+        assert_eq!(generated_tools(&[FastAnything]), "fast-anything verify");
+        assert_eq!(generated_tools(&[FastAnything, RustAnything]), "rust-anything gate and fast-anything verify");
     }
 }

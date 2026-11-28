@@ -101,7 +101,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     } else {
         let generated = match scan_res.generated_skipped {
             0 => String::new(),
-            n => format!(" ({n} rust-anything generated binding file(s) left to `rust-anything gate`)"),
+            n => format!(" ({n} generated binding file(s) left to {})", scan_res.generated_tools),
         };
         Check::pass("source", format!("{} production files parsed{generated}", scan_res.files_scanned))
     });
@@ -474,14 +474,14 @@ fn failed_tests(stdout: &str) -> Vec<String> {
 fn count_tests(o: &Opts, c: &ScanConfig) -> Result<(BTreeMap<String, TestCounts>, integrity::Expectations), Vec<String>> {
     let inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored).map_err(|e| vec![e])?;
     let manifests: Vec<_> = inventory.files.iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).cloned().collect();
-    let generated = scan::rust_anything_generated(&manifests);
+    let generated = scan::generated_bindings(&manifests);
     let mut files = BTreeMap::new();
     let mut expected = integrity::Expectations::default();
     let mut errors = Vec::new();
     for path in inventory.files.iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let Ok(rel) = path.strip_prefix(&o.root) else { continue };
         let rel = rel.to_string_lossy().replace('\\', "/");
-        if crate::glob::any(&c.exclude, &rel) || generated.contains(path) {
+        if crate::glob::any(&c.exclude, &rel) || generated.contains_key(path) {
             continue;
         }
         let read = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| Ok((scan::count_tests(&rel, &s)?, scan::test_terms(&rel, &s)?)));
