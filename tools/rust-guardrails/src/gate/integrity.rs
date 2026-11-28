@@ -319,10 +319,16 @@ pub fn write_scope_check(o: &Opts) -> Option<Check> {
 const PORT_SYNC_FIX: &str = "change the port under gate.port too; or, if the original change needs no port change, commit with a `Port-Sync-Exempt: <why>` trailer and rerun with --base <the commit before it>";
 
 /// A change to the original must come with a change to the port, or with a commit in
-/// `<base>..HEAD` whose message has a `Port-Sync-Exempt: <reason>` line.
+/// `<base>..HEAD` whose message has a `Port-Sync-Exempt: <reason>` line. Configuring only one
+/// side fails: the check was asked for and cannot run.
 pub fn port_sync_check(o: &Opts) -> Option<Check> {
-    if o.original.is_empty() || o.port.is_empty() {
-        return None;
+    match (o.original.is_empty(), o.port.is_empty()) {
+        (true, true) => return None,
+        (false, false) => {}
+        (no_original, _) => {
+            let (set, missing) = if no_original { ("gate.port", "gate.original") } else { ("gate.original", "gate.port") };
+            return Some(Check::fail("port-sync", format!("{set} is set without {missing}: nothing to compare"), vec![], "set both gate.original and gate.port"));
+        }
     }
     let base = o.base.as_deref().unwrap_or("HEAD");
     let fail = |summary: &str, detail: String| {

@@ -645,6 +645,19 @@ fn has_check(out: &str, id: &str) -> bool {
 
 #[test]
 #[cfg(feature = "ast")]
+fn a_one_sided_port_sync_config_fails() {
+    let p = Project::new("port-sync-one-sided");
+    p.write("src/lib.rs", CLEAN_LIB);
+    for args in [["--original", "py/*"], ["--port", "src/*"]] {
+        let out = stdout(&p.gate(&args));
+        assert!(out.contains("FAIL  port-sync"), "{args:?}:\n{out}");
+        assert!(out.contains("fix: set both gate.original and gate.port"), "{out}");
+    }
+    assert!(!has_check(&stdout(&p.gate(&[])), "port-sync"), "without either key there is no check");
+}
+
+#[test]
+#[cfg(feature = "ast")]
 fn fast_state_under_an_excluded_directory_is_not_read() {
     let p = Project::new("fast-excluded");
     p.write("src/lib.rs", CLEAN_LIB);
