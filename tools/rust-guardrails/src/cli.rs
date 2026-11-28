@@ -59,7 +59,7 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
   checks: fmt, clippy (-D warnings), test, test-count (tests/asserts not below the last
           passing gate, #[ignore] not above it), unfinished (todo!/unimplemented!),
           panic-in-result-fn (unwrap/expect/panic! in a fn returning Result, unless the line
-          or the comment above carries `// INFALLIBLE: <why>`), unsafe-docs (`// SAFETY:`),
+          or the comment above carries `// INFALLIBLE: <why>`; `.join().unwrap()` is exempt), unsafe-docs (`// SAFETY:`),
           fixtures (snapshots/fixtures/cases.jsonl unchanged since the last passing gate),
           recorded-literals (3+ returned literals equal to values the tests expect, or code
           reading the recording), error-tests (new Err paths no test names), and when

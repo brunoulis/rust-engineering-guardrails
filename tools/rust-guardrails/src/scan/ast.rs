@@ -1261,7 +1261,10 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             n if self.loop_depth > 0 && ALLOC_METHODS.contains(&n) => self.push("allocation_in_loop", line, Some(format!("`.{n}()`"))),
             "unwrap" | "expect" => {
                 self.push("unwrap_in_non_test", line, Some(format!("`.{name}()`")));
-                if m.args.len() == usize::from(name == "expect") {
+                // A thread JoinHandle's `join()` is Err only with the payload of a worker panic that already
+                // happened, so unwrapping it resumes that panic rather than adding a failure path.
+                let resumes_worker_panic = matches!(&*m.receiver, Expr::MethodCall(inner) if inner.method == "join" && inner.args.is_empty());
+                if m.args.len() == usize::from(name == "expect") && !resumes_worker_panic {
                     self.panic_in_result_fn(line);
                 }
                 // `m.lock().unwrap()` is a std (poisoning) lock; async locks are awaited
@@ -1525,6 +1528,17 @@ mod tests {
         // A bare marker is not a reason; a one-word reason is, as in rust-anything's gate.
         assert_eq!(gate_of("fn a() -> Result<(), E> {\n    v.unwrap(); // INFALLIBLE:\n    Ok(())\n}\n"), [("panic-in-result-fn", 2)]);
         assert_eq!(gate_of("fn a() -> Result<(), E> {\n    v.unwrap(); // INFALLIBLE: checked\n    Ok(())\n}\n"), []);
+    }
+
+    #[test]
+    fn joining_a_worker_resumes_its_panic_and_is_not_a_new_one() {
+        let join = "fn a() -> Result<i64, E> {\n    let t = std::thread::spawn(|| 1);\n    Ok(t.join().expect(\"worker panicked\"))\n}\n";
+        assert_eq!(gate_of(join), []);
+        let chain = "fn a() -> Result<i64, E> {\n    Ok(ws.into_iter().map(|w| w.join().unwrap()).sum::<i64>())\n}\n";
+        assert_eq!(gate_of(chain), []);
+        // Anything else in the same fn is still a hit, and so is `join` with an argument.
+        let other = "fn a() -> Result<i64, E> {\n    let n = s.parse::<i64>().expect(\"n\");\n    let m = v.unwrap();\n    let j = x.join(sep).unwrap();\n    Ok(n)\n}\n";
+        assert_eq!(gate_of(other), [("panic-in-result-fn", 2), ("panic-in-result-fn", 3), ("panic-in-result-fn", 4)]);
     }
 
     #[test]
