@@ -513,7 +513,10 @@ fn changes_outside_the_write_scope_fail_and_the_committed_baseline_counts() {
     std::fs::remove_file(p.baseline()).unwrap();
     p.write("tests/it.rs", "#[test]\nfn a() {\n    assert_eq!(demo::parse(\"1\"), Ok(1));\n}\n");
     let out = stdout(&p.gate(&[]));
-    assert!(out.contains("FAIL  test-count         1 tests, 1 asserts, 0 ignored; last passing gate had 2 tests, 3 asserts"), "{out}");
+    assert!(
+        out.contains("FAIL  test-count         1 tests, 1 asserts, 0 ignored, 1 strong / 0 weak; last passing gate had 2 tests, 3 asserts, 0 ignored, 2 strong / 1 weak"),
+        "{out}"
+    );
 }
 
 /// Builds and runs the target's tests three times; run with `cargo test -- --ignored`.

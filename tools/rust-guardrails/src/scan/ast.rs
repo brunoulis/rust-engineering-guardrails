@@ -126,7 +126,12 @@ pub fn count_tests(content: &str, test_file: bool) -> Result<TestCounts, String>
 /// (`assert!(true)`, `is_ok()`-style checks, `matches!(x, Ok(_))`), `None` is neither.
 fn assertion_strength(name: &str, mac: &syn::Macro) -> Option<bool> {
     if name.ends_with("_eq") || name.ends_with("_ne") {
-        return Some(true);
+        // `assert_eq!(x, true)` is `assert!(x)` spelled long: Clippy's `bool_assert_comparison`
+        // rewrites it so, and following Clippy must not lower the strong count.
+        let bool_literal = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Bool(_)));
+        let args = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).ok();
+        let compares_bool = args.is_some_and(|a| a.iter().take(2).any(bool_literal));
+        return (!compares_bool).then_some(true);
     }
     if !matches!(name, "assert" | "debug_assert" | "prop_assert") {
         return None;
@@ -152,13 +157,16 @@ fn assertion_strength(name: &str, mac: &syn::Macro) -> Option<bool> {
     }
 }
 
-/// `_`, `None`, or `Ok(_)`/`Err(_)`/`Some(_)`: a pattern that accepts every value of a variant.
+/// `_`, `None`, or `Ok(_)`/`Err(_)`/`Some(_)` (also with `..`, a qualified path such as
+/// `Option::None`, or an or-pattern of such arms): a pattern that accepts every value of a variant.
 fn is_catch_all_pattern(p: &syn::Pat) -> bool {
+    let last_is = |path: &syn::Path, names: &[&str]| path.segments.last().is_some_and(|s| names.iter().any(|n| s.ident == n));
     match p {
         syn::Pat::Wild(_) => true,
         syn::Pat::Ident(i) => i.ident == "None" && i.subpat.is_none(),
-        syn::Pat::Path(p) => p.path.is_ident("None"),
-        syn::Pat::TupleStruct(t) => ["Ok", "Err", "Some"].iter().any(|n| t.path.is_ident(n)) && t.elems.len() == 1 && matches!(t.elems[0], syn::Pat::Wild(_)),
+        syn::Pat::Path(p) => last_is(&p.path, &["None"]),
+        syn::Pat::TupleStruct(t) => last_is(&t.path, &["Ok", "Err", "Some"]) && t.elems.len() == 1 && matches!(t.elems[0], syn::Pat::Wild(_) | syn::Pat::Rest(_)),
+        syn::Pat::Or(or) => or.cases.iter().all(is_catch_all_pattern),
         _ => false,
     }
 }
@@ -1605,6 +1613,38 @@ mod tests {
     fn classifies_strong_and_weak_assertions() {
         let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(f(), 3);\n        assert!(matches!(g(), Err(E::Empty)));\n        assert!(h().is_ok());\n        assert!(matches!(h(), Ok(_)));\n        assert!(true);\n        assert!(x > 3);\n    }\n}\n";
         assert_eq!(count_tests(src, false).unwrap(), TestCounts { tests: 1, asserts: 6, ignored: 0, strong: 2, weak: 3 });
+    }
+
+    fn rated(body: &str) -> (usize, usize) {
+        let c = count_tests(&format!("#[test]\nfn t() {{\n    {body}\n}}\n"), true).unwrap();
+        (c.strong, c.weak)
+    }
+
+    #[test]
+    fn catch_all_patterns_are_weak_in_every_spelling() {
+        for weak in [
+            "assert!(matches!(r, Ok(..)));",
+            "assert!(matches!(o, Option::None));",
+            "assert!(matches!(o, std::option::Option::Some(_)));",
+            "assert!(matches!(r, Ok(_) | Err(_)));",
+            "assert!(matches!(r, Result::Err(..)));",
+        ] {
+            assert_eq!(rated(weak), (0, 1), "{weak}");
+        }
+        for strong in ["assert!(matches!(r, Ok(1)));", "assert!(matches!(r, Ok(1) | Err(_)));", "assert!(matches!(o, Some(E::Empty)));", "assert!(matches!(r, Ok(_) if true));"] {
+            assert_eq!(rated(strong), (1, 0), "{strong}");
+        }
+    }
+
+    #[test]
+    fn comparing_with_a_bool_literal_is_not_strong() {
+        // Clippy's `bool_assert_comparison` rewrites these to `assert!(x)` / `assert!(!x)`,
+        // which are not rated: following it must not lower the strong count.
+        for unrated in ["assert_eq!(x, true);", "assert_eq!(false, x);", "assert_ne!(x, false);", "debug_assert_eq!(f(), true, \"why\");"] {
+            assert_eq!(rated(unrated), (0, 0), "{unrated}");
+        }
+        assert_eq!(rated("assert_eq!(x, 1);"), (1, 0));
+        assert_eq!(rated("assert_eq!(x, y);"), (1, 0));
     }
 
     #[test]

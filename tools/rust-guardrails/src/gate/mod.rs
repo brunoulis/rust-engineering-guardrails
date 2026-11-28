@@ -731,9 +731,11 @@ fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<St
             details.push(format!("{file}: ignored 0 -> {}", new.ignored));
         }
     }
+    // Strength on both sides, so a drop in strong asserts alone does not print equal numbers.
+    let rated_before = if previous.rated.is_empty() { String::new() } else { format!(", {} strong / {} weak", rated.strong, rated.weak) };
     Check::fail(
         "test-count",
-        format!("{shown}; last passing gate had {} tests, {} asserts, {} ignored", before.tests, before.asserts, before.ignored),
+        format!("{shown}, {strength}; last passing gate had {} tests, {} asserts, {} ignored{rated_before}", before.tests, before.asserts, before.ignored),
         details,
         format!("restore the removed or weakened tests/asserts or the #[ignore]d test; if the reduction is intended, the user deletes {} and reruns gate", path.display()),
     )
@@ -1131,6 +1133,8 @@ mod tests {
         let c = test_count_check(Some(&Ok(counts_with(1, 1))), Some(&before), Path::new("b.json"));
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: strong asserts 2 -> 1, weak asserts 0 -> 1"]);
+        // Tests and asserts are unchanged; the summary shows what dropped.
+        assert_eq!(c.summary, "2 tests, 3 asserts, 0 ignored, 1 strong / 1 weak; last passing gate had 2 tests, 3 asserts, 0 ignored, 2 strong / 0 weak");
         assert_eq!(test_count_check(Some(&Ok(counts_with(3, 0))), Some(&before), Path::new("b.json")).status, Status::Pass);
     }
 
