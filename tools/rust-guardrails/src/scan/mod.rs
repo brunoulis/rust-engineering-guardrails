@@ -142,7 +142,7 @@ pub struct ScanResult {
     pub gate_hits: Vec<GateHit>,
     /// Generated binding files left out of the scan (rust-anything and fast-anything).
     pub generated_skipped: usize,
-    /// The tools that own the skipped files, for messages: see `generated_tools`.
+    /// The tools that own the skipped files, for messages: see `tool_names`.
     pub generated_tools: String,
 }
 
@@ -191,16 +191,17 @@ pub fn is_fast_anything_port(dir: &Path) -> bool {
 /// its dependency line or table, or `napi`. Line-based reading of `Cargo.toml` (no TOML
 /// parser): a `pyo3` table's features are looked for in the lines up to the next table
 /// header; features set through `[workspace.dependencies]` inheritance or on a `pyo3` line
-/// split over several lines are not seen. Misses lean to "not an extension crate".
-#[cfg(test)] // Task 8 consumes it; drop this attribute there (a bin crate flags it dead until then).
+/// split over several lines are not seen. A `[features]` entry that enables
+/// `pyo3/extension-module` (the maturin layout) counts when `pyo3` is a dependency. Misses lean to "not an extension crate".
 pub fn extension_crate(dir: &Path) -> bool {
     let Ok(text) = fs::read_to_string(dir.join("Cargo.toml")) else { return false };
-    let mut pyo3_table = false;
+    let (mut pyo3_table, mut features_table) = (false, false);
     let (mut pyo3, mut extension_module) = (false, false);
     for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
         if let Some(header) = line.strip_prefix('[') {
             let name = header.trim_end_matches(']').trim();
             pyo3_table = name.ends_with("dependencies.pyo3");
+            features_table = name == "features";
             if pyo3_table {
                 pyo3 = true;
             }
@@ -218,6 +219,9 @@ pub fn extension_crate(dir: &Path) -> bool {
             extension_module |= line.contains("extension-module");
         } else if pyo3_table {
             extension_module |= line.contains("extension-module");
+        } else if features_table {
+            // maturin's pattern: `extension-module = ["pyo3/extension-module"]`, possibly over several lines.
+            extension_module |= line.contains("pyo3/extension-module");
         }
     }
     pyo3 && extension_module
@@ -239,7 +243,7 @@ pub fn generated_bindings(manifests: &[PathBuf]) -> BTreeMap<PathBuf, GeneratedB
 }
 
 /// `rust-anything gate`, `fast-anything verify`, or both, for the tools that own skipped files.
-pub fn generated_tools<'a>(owners: impl IntoIterator<Item = &'a GeneratedBy>) -> String {
+pub fn tool_names<'a>(owners: impl IntoIterator<Item = &'a GeneratedBy>) -> String {
     let owners: BTreeSet<_> = owners.into_iter().collect();
     let names: Vec<_> = owners
         .iter()
@@ -508,7 +512,7 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         let hot = glob::any(&c.hot, &rel);
         scanned_files.push(Scanned { rel, hot, lines: content.lines().count(), scan, extra });
     }
-    let generated_tools = generated_tools(&skipped_by);
+    let generated_tools = tool_names(&skipped_by);
     if generated_skipped > 0 {
         inventory.note.push_str(&format!("; {generated_skipped} generated binding file(s) skipped (left to {generated_tools})"));
     }
@@ -678,6 +682,9 @@ mod generated_tests {
             ("table", format!("{pkg}[dependencies.pyo3]\nversion = \"0.22\"\nfeatures = [\"extension-module\"]\n"), true),
             ("napi", format!("{pkg}[dependencies]\nnapi = \"2\"\nnapi-derive = \"2\"\n"), true),
             ("napi-table", format!("{pkg}[dependencies.napi]\nversion = \"2\"\n"), true),
+            ("maturin", format!("{pkg}[dependencies]\npyo3 = \"0.22\"\n[features]\nextension-module = [\"pyo3/extension-module\"]\n"), true),
+            ("maturin-multiline", format!("{pkg}[dependencies]\npyo3 = \"0.22\"\n[features]\ndefault = []\npython = [\n    \"pyo3/extension-module\",\n]\n"), true),
+            ("feature-without-pyo3", format!("{pkg}[dependencies]\nserde = \"1\"\n[features]\nextension-module = [\"pyo3/extension-module\"]\n"), false),
             ("plain-pyo3", format!("{pkg}[dependencies]\npyo3 = \"0.22\"\n"), false),
             ("table-then-other", format!("{pkg}[dependencies.pyo3]\nversion = \"0.22\"\n[dependencies.serde]\nfeatures = [\"extension-module\"]\n"), false),
             ("commented", format!("{pkg}[dependencies]\n# pyo3 = {{ features = [\"extension-module\"] }}\n"), false),
@@ -694,7 +701,7 @@ mod generated_tests {
     #[test]
     fn tools_are_named_in_order() {
         use GeneratedBy::*;
-        assert_eq!(generated_tools(&[FastAnything]), "fast-anything verify");
-        assert_eq!(generated_tools(&[FastAnything, RustAnything]), "rust-anything gate and fast-anything verify");
+        assert_eq!(tool_names(&[FastAnything]), "fast-anything verify");
+        assert_eq!(tool_names(&[FastAnything, RustAnything]), "rust-anything gate and fast-anything verify");
     }
 }

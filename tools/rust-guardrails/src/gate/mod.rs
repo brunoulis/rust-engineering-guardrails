@@ -204,7 +204,8 @@ fn to_text(checks: &[Check], verdict: &str, notes: &[String], limit: usize) -> S
     let mut o = String::new();
     for c in checks {
         let _ = writeln!(o, "{:<4}  {:<18} {}", c.status.as_str(), c.id, c.summary);
-        if c.status == Status::Fail {
+        // A pass that names what it left to another tool shows those lines too.
+        if c.status == Status::Fail || !c.details.is_empty() {
             for d in c.details.iter().take(limit) {
                 let _ = writeln!(o, "      {d}");
             }
@@ -261,6 +262,7 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
     let mut summaries = Vec::new();
     let mut fixes = Vec::new();
     let mut failed = false;
+    let (mut skipped, mut ran) = (Vec::new(), 0usize);
     for project in projects {
         // Commands are printed relative to ROOT so the agent can paste them as-is.
         let manifest = if project.manifest == "Cargo.toml" { String::new() } else { format!(" --manifest-path {}", project.manifest) };
@@ -275,8 +277,16 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
         let (outcome, fix) = match id {
             "fmt" => (fmt(&o.root, project), format!("cargo fmt{manifest} --all")),
             "clippy" => (clippy(project, &o.cargo_args, prefix), format!("cargo clippy{manifest} --workspace --all-targets{extra} -- -D warnings")),
-            _ => (test(project, &o.cargo_args, o.repeat), format!("cargo test{manifest} --workspace{extra}")),
+            _ => match test(project, &o.cargo_args, o.repeat) {
+                Ok(Tested::Skipped(reason)) => {
+                    skipped.push(if prefix.is_empty() { reason } else { format!("{}: {reason}", prefix.trim_end_matches('/')) });
+                    continue;
+                }
+                Ok(Tested::Ran(summary)) => (Ok(summary), format!("cargo test{manifest} --workspace{extra}")),
+                Err(stop) => (Err(stop), format!("cargo test{manifest} --workspace{extra}")),
+            },
         };
+        ran += 1;
         match outcome {
             Ok(summary) => summaries.push(summary),
             Err((summary, mut d, hint)) => {
@@ -291,9 +301,19 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
         }
     }
     summaries.retain(|s| !s.is_empty());
+    if !skipped.is_empty() {
+        // Skipped projects are not passes: they are named, counted, and never make `test` pass alone.
+        if ran == 0 && !failed {
+            return Check { id, status: Status::Skip, summary: skipped.join("; "), details: vec![], fix: None };
+        }
+        summaries.push(left_to_their_tool(skipped.len()));
+        details.append(&mut skipped);
+    }
     let summary = summaries.join("; ");
     if failed {
         Check::fail(id, summary, details, if fixes.is_empty() { "fix the Cargo workspace scope".to_string() } else { fixes.join(" && ") })
+    } else if !details.is_empty() {
+        Check { id, status: Status::Pass, summary, details, fix: None }
     } else {
         Check::pass(id, summary)
     }
@@ -372,26 +392,108 @@ fn lock_hint(project: &Project) -> String {
     }
 }
 
-fn test(project: &Project, extra: &[String], repeat: usize) -> Outcome {
+/// What `cargo test` came to for one project.
+enum Tested {
+    Ran(String),
+    /// An extension crate whose tests cannot link here: left to its tool, not a pass.
+    Skipped(String),
+}
+
+/// One `cargo test` run.
+enum Run {
+    Counts(usize, usize, Vec<String>),
+    Skipped(String),
+}
+
+fn test(project: &Project, extra: &[String], repeat: usize) -> Result<Tested, Stop> {
     let runs = repeat.max(1);
     let mut failures: Vec<Vec<String>> = Vec::new();
     let (mut passed, mut failed) = (0, 0);
     for i in 0..runs {
         // A build failure (or zero tests) stops the repeats and is reported as a single run would.
-        let (p, f, names) = test_run(project, extra)?;
+        // An extension link failure shows on the first run and skips the project's remaining runs.
+        let (p, f, names) = match test_run(project, extra)? {
+            Run::Counts(p, f, names) => (p, f, names),
+            Run::Skipped(reason) => return Ok(Tested::Skipped(reason)),
+        };
         if i == 0 || f > 0 {
             (passed, failed) = (p, f);
         }
         failures.push(names);
     }
     if failures.iter().all(Vec::is_empty) {
-        return Ok(if runs > 1 { format!("{passed} passed in each of {runs} runs") } else { format!("{passed} passed") });
+        return Ok(Tested::Ran(if runs > 1 { format!("{passed} passed in each of {runs} runs") } else { format!("{passed} passed") }));
     }
     if runs == 1 {
         return Err((format!("{failed} failed, {passed} passed"), failures.remove(0), None));
     }
     let lines = repeated(&failures, runs);
     Err((format!("{} test(s) failed across {runs} runs", lines.len()), lines, None))
+}
+
+const EXTENSION_SKIP: &str = "extension module: cargo test cannot link it here; ";
+
+/// Linker output that names Python or Node symbols: the extension module expects its host
+/// to provide them, so a test binary built from it may not link.
+fn extension_link_failure(stderr: &str) -> bool {
+    const MARKERS: [&str; 3] = ["undefined reference to", "undefined symbol:", "unresolved external symbol"];
+    let host_symbol = |s: &str| {
+        let s = s.trim_start_matches(['`', '\'', '"', ' ']);
+        ["Py", "__imp_Py", "napi_", "__imp_napi_"].iter().any(|p| s.starts_with(p))
+    };
+    let mut macos = false;
+    for line in stderr.lines() {
+        if MARKERS.iter().any(|m| line.split_once(m).is_some_and(|(_, rest)| host_symbol(rest))) {
+            return true;
+        }
+        // MSVC's message is localized; its LNK2019 / LNK2001 codes are not.
+        if (line.contains("LNK2019") || line.contains("LNK2001")) && line.split_whitespace().any(host_symbol) {
+            return true;
+        }
+        if line.contains("Undefined symbols for architecture") {
+            macos = true;
+        } else if macos {
+            let s = line.trim_start().trim_start_matches('"');
+            if s.starts_with("_Py") || s.starts_with("_napi_") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The skip reason when an extension crate (`proof` names who verifies it) fails to link; any
+/// other failure, and every failure in a crate that is not an extension module, is `None`.
+fn classify_test_failure(stderr: &str, proof: Option<&str>) -> Option<String> {
+    proof.filter(|_| extension_link_failure(stderr)).map(|p| format!("{EXTENSION_SKIP}{p}"))
+}
+
+/// Who proves an extension crate: its tool's command, or its Python or Node host.
+fn extension_proof(fast_anything: bool, rust_anything: bool, manifest: &str, root: &Path) -> String {
+    if fast_anything {
+        let id = root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        format!("fast-anything verify {id} is the proof")
+    } else if rust_anything {
+        let dir = manifest.strip_suffix("Cargo.toml").unwrap_or(manifest).trim_end_matches('/');
+        format!("rust-anything gate {} is the proof", if dir.is_empty() { "." } else { dir })
+    } else {
+        "test it through its host (Python or Node)".to_string()
+    }
+}
+
+fn left_to_their_tool(n: usize) -> String {
+    format!("{n} extension crate(s) left to their tool")
+}
+
+/// Hint for a project whose tests all passed with zero tests run.
+fn zero_tests_hint(rust_anything: bool, native_glue_port: Option<&str>) -> String {
+    if let Some(id) = native_glue_port {
+        format!("add a unit test in src/port.rs for an edge case you reasoned about; `fast-anything verify {id}` replays the recorded calls")
+    } else if rust_anything {
+        "add Rust unit tests for the cases you reason about in src/port.rs (the recorded cases are checked by `rust-anything gate`)".to_string()
+    } else {
+        "add a test for the change, or `--skip test` if this package has none by design".to_string()
+    }
 }
 
 /// One line per failing test name across `n` runs, sorted by name; the first panic text is kept.
@@ -409,7 +511,7 @@ fn repeated(runs: &[Vec<String>], n: usize) -> Vec<String> {
 }
 
 /// One `cargo test` run: `(passed, failed, failing tests)`, or the outcome that stops the gate.
-fn test_run(project: &Project, extra: &[String]) -> Result<(usize, usize, Vec<String>), Stop> {
+fn test_run(project: &Project, extra: &[String]) -> Result<Run, Stop> {
     let (ok, stdout, stderr) = command(project, &["test", "--locked", "--workspace", "--no-fail-fast"], extra, &[]).map_err(|e| (e, vec![], None))?;
     let (passed, failed) = stdout.lines().filter_map(|l| l.strip_prefix("test result: ")).fold((0usize, 0usize), |(p, f), l| {
         let n = |key: &str| l.split(';').find_map(|part| part.trim().strip_suffix(key)?.trim().rsplit(' ').next()?.parse::<usize>().ok()).unwrap_or(0);
@@ -417,17 +519,20 @@ fn test_run(project: &Project, extra: &[String]) -> Result<(usize, usize, Vec<St
     });
     if ok {
         if passed == 0 {
-            let hint = if scan::is_rust_anything_bridge(&project.root) {
-                "add Rust unit tests for the cases you reason about in src/port.rs (the recorded cases are checked by `rust-anything gate`)"
-            } else {
-                "add a test for the change, or `--skip test` if this package has none by design"
-            };
-            return Err(("0 tests ran".into(), vec![], Some(hint.into())));
+            let id = project.root.file_name().map(|n| n.to_string_lossy().into_owned());
+            let glue = if scan::is_fast_anything_port(&project.root) && project.root.join("src").join("port.rs").is_file() { id.as_deref() } else { None };
+            let hint = zero_tests_hint(scan::is_rust_anything_bridge(&project.root), glue);
+            return Err(("0 tests ran".into(), vec![], Some(hint)));
         }
-        return Ok((passed, 0, vec![]));
+        return Ok(Run::Counts(passed, 0, vec![]));
     }
     let failures = failed_tests(&stdout);
     if failures.is_empty() {
+        let proof = scan::extension_crate(&project.root)
+            .then(|| extension_proof(scan::is_fast_anything_port(&project.root), scan::is_rust_anything_bridge(&project.root), &project.manifest, &project.root));
+        if let Some(reason) = classify_test_failure(&stderr, proof.as_deref()) {
+            return Ok(Run::Skipped(reason));
+        }
         // Build failure: show compiler errors with their locations.
         let mut errors = Vec::new();
         let mut lines = stderr.lines().peekable();
@@ -442,7 +547,7 @@ fn test_run(project: &Project, extra: &[String]) -> Result<(usize, usize, Vec<St
         }
         return Err(("build or test harness failed".into(), errors, stderr.contains("lock file").then(|| lock_hint(project))));
     }
-    Ok((passed, failed, failures))
+    Ok(Run::Counts(passed, failed, failures))
 }
 
 /// `name — panicked at file:line: message` for each failed test, from libtest output.
@@ -854,6 +959,55 @@ mod tests {
         assert_eq!(repeated(&[v(&["c"]), v(&["c"])], 2), ["c — failed 2 of 2 runs"]);
         let runs = [v(&["a — panicked at x.rs:1:1 boom"]), v(&[])];
         assert_eq!(repeated(&runs, 2), ["a — failed 1 of 2 runs (intermittent) — panicked at x.rs:1:1 boom"]);
+    }
+
+    const LINUX: &str = "  = note: /usr/bin/ld: x.o: in function `a': undefined reference to `PyLong_FromLong'\n";
+    const WINDOWS: &str = "error LNK2019: unresolved external symbol __imp_PyUnicode_FromStringAndSize referenced in function f\n";
+    const MACOS: &str = "  = note: Undefined symbols for architecture arm64:\n            \"_PyErr_SetString\", referenced from:\n";
+    const NAPI: &str = "rust-lld: error: undefined symbol: napi_create_string_utf8\n";
+
+    #[test]
+    fn extension_link_failures_are_recognised() {
+        let localized = "e.o : error LNK2019: símbolo externo PyLong_FromLong sin resolver al que se hace referencia en la función t\n";
+        for sample in [LINUX, WINDOWS, MACOS, NAPI, localized] {
+            assert!(extension_link_failure(sample), "{sample}");
+        }
+        assert!(!extension_link_failure("error[E0425]: cannot find value `x` in this scope\n"));
+        assert!(!extension_link_failure("test tests::a ... FAILED\n"));
+        // A link error about the crate's own symbol is a real failure.
+        assert!(!extension_link_failure("undefined reference to `my_helper'\n"));
+        assert!(!extension_link_failure("e.o : error LNK2019: unresolved external symbol my_helper referenced in function t\n"));
+        assert!(!extension_link_failure("Undefined symbols for architecture arm64:\n  \"_my_helper\", referenced from:\n"));
+    }
+
+    #[test]
+    fn only_extension_crates_are_skipped_for_a_link_failure() {
+        let tool = Some("fast-anything verify demo is the proof");
+        assert_eq!(classify_test_failure(LINUX, tool).as_deref(), Some("extension module: cargo test cannot link it here; fast-anything verify demo is the proof"));
+        assert_eq!(classify_test_failure(LINUX, None), None, "a normal crate with a link error is a failure");
+        assert_eq!(classify_test_failure("error[E0425]: cannot find value\n", tool), None, "other build failures stay failures");
+    }
+
+    #[test]
+    fn extension_crates_of_no_tool_point_to_their_host() {
+        assert_eq!(extension_proof(false, false, "Cargo.toml", Path::new("x")), "test it through its host (Python or Node)");
+        assert_eq!(extension_proof(true, false, "Cargo.toml", Path::new("/p/.fast/ports/demo")), "fast-anything verify demo is the proof");
+        assert_eq!(extension_proof(false, true, "crates/br/Cargo.toml", Path::new("x")), "rust-anything gate crates/br is the proof");
+        assert_eq!(extension_proof(false, true, "Cargo.toml", Path::new("x")), "rust-anything gate . is the proof");
+    }
+
+    #[test]
+    fn zero_tests_in_native_glue_ports_point_to_port_rs() {
+        let hint = zero_tests_hint(false, Some("demo"));
+        assert_eq!(hint, "add a unit test in src/port.rs for an edge case you reasoned about; `fast-anything verify demo` replays the recorded calls");
+        assert!(zero_tests_hint(true, None).contains("rust-anything gate"));
+        assert!(zero_tests_hint(false, None).contains("--skip test"));
+    }
+
+    #[test]
+    fn skipped_extension_crates_are_counted_not_passed() {
+        assert_eq!(left_to_their_tool(1), "1 extension crate(s) left to their tool");
+        assert_eq!(left_to_their_tool(3), "3 extension crate(s) left to their tool");
     }
 
     #[test]

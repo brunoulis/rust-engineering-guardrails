@@ -514,6 +514,50 @@ fn repeat_catches_a_flaky_test() {
     assert!(out.contains("flaky — failed 2 of 3 runs (intermittent)"), "{out}");
 }
 
+/// An extension crate (detected through its manifest; no dependency is fetched) whose test
+/// binary needs Python symbols no linker finds, beside a normal crate whose test passes.
+/// Run with `cargo test -- --ignored`.
+#[test]
+#[ignore = "builds and runs temporary crates"]
+fn extension_crate_is_left_to_its_tool_and_a_normal_crate_is_still_tested() {
+    let p = Project::new("ext-link");
+    // No root manifest: the gate runs each nested crate as its own project.
+    std::fs::remove_file(p.0.join("Cargo.toml")).unwrap();
+    let normal = p.0.join("normal");
+    std::fs::create_dir_all(normal.join("src")).unwrap();
+    std::fs::write(normal.join("Cargo.toml"), "[package]\nname = \"normal\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(normal.join("src").join("lib.rs"), "#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n").unwrap();
+    let extension = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"ext\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[package.metadata.fake]\nnapi = \"2\"\n").unwrap();
+        std::fs::write(
+            dir.join("src").join("lib.rs"),
+            "extern \"C\" {\n    fn PyLong_FromLong(v: i64) -> *mut u8;\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn needs_python() {\n        assert!(!unsafe { super::PyLong_FromLong(std::hint::black_box(1)) }.is_null());\n    }\n}\n",
+        )
+        .unwrap();
+    };
+    let lock = |dir: &std::path::Path| {
+        let o = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())).args(["generate-lockfile", "--offline"]).current_dir(dir).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    // A crate of neither tool: nested beside the normal one.
+    let nested = p.0.join("ext");
+    extension(&nested);
+    lock(&normal);
+    lock(&nested);
+    let out = stdout(&run(&["gate", p.path(), "--skip", "fmt,clippy"]));
+    assert!(out.contains("1 passed; 1 extension crate(s) left to their tool"), "the normal crate is still tested:\n{out}");
+    assert!(out.contains("test it through its host (Python or Node)"), "{out}");
+    assert!(!out.contains("FAIL  test "), "a link failure of an extension module is not a failure:\n{out}");
+    // A fast-anything port on its own: `skip`, never `pass`, naming `fast-anything verify <id>`.
+    let port = p.0.join(".fast").join("ports").join("demo");
+    extension(&port);
+    lock(&port);
+    let out = stdout(&run(&["gate", port.to_str().unwrap(), "--skip", "fmt,clippy"]));
+    assert!(out.contains("skip  test"), "{out}");
+    assert!(out.contains("fast-anything verify demo is the proof"), "{out}");
+}
+
 #[cfg(feature = "ast")]
 fn port_sync_project(name: &str) -> Project {
     let p = Project::new(name);
