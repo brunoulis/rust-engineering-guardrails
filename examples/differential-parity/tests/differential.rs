@@ -27,18 +27,42 @@ fn call(name: &str, args: &[Value]) -> Value {
     match name {
         "count_words" => outcome(Ok(differential_parity::count_words(text(0)).into())),
         "parse_level" => outcome(differential_parity::parse_level(text(0)).map(Value::from)),
+        "slugify" => {
+            // Run the stages one by one so a mismatch names the first stage that diverges.
+            let title = text(0);
+            let words = differential_parity::words(title);
+            let lower = differential_parity::lower(&words);
+            let slug = differential_parity::slug(&lower);
+            outcome(Ok(
+                json!({ "1-words": words, "2-lower": lower, "3-slug": slug }),
+            ))
+        }
         _ => panic!("no Rust function wired for `{name}`"),
     }
 }
 
-/// Compares every recorded case with the Rust result. `Ok(n)` is the number of cases checked;
-/// `Err` lists every problem, so one run shows the whole picture.
+/// The outcome of a comparison. `matched + known == checked` when `problems` is empty.
+struct Comparison {
+    /// Cases compared.
+    checked: usize,
+    /// Cases equal to the original and not listed in `known-diffs.jsonl`.
+    matched: usize,
+    /// Listed cases that gave exactly their `actual`.
+    known: usize,
+    /// Every problem, so one run shows the whole picture.
+    problems: Vec<String>,
+}
+
+/// Compares every recorded case with the Rust result. `_redact` is reserved for hiding case
+/// values in the report; it is not used yet.
 fn compare(
     cases: &str,
     known_diffs: &str,
     call: impl Fn(&str, &[Value]) -> Value,
-) -> Result<usize, Vec<String>> {
+    _redact: bool,
+) -> Comparison {
     let mut problems = Vec::new();
+    let (mut matched, mut known_hits) = (0, 0);
     let parse = |file: &str, n: usize, line: &str| -> Option<Map<String, Value>> {
         match serde_json::from_str::<Value>(line) {
             Ok(Value::Object(o))
@@ -122,6 +146,8 @@ fn compare(
                         "known-diffs.jsonl:{}: {shown} now gives {got}, listed {}",
                         k.2, k.1
                     ));
+                } else {
+                    known_hits += 1;
                 }
             }
             None if got != expected => {
@@ -133,7 +159,7 @@ fn compare(
                 );
                 mismatches.entry(group).or_insert_with(|| (0, example)).0 += 1;
             }
-            None => {}
+            None => matched += 1,
         }
     }
     let mut groups: Vec<_> = mismatches.into_iter().collect();
@@ -147,10 +173,11 @@ fn compare(
             k.2
         ));
     }
-    if problems.is_empty() {
-        Ok(checked)
-    } else {
-        Err(problems)
+    Comparison {
+        checked,
+        matched,
+        known: known_hits,
+        problems,
     }
 }
 
@@ -172,8 +199,10 @@ fn first_difference(expected: &Value, got: &Value, path: String) -> (String, Str
             }
             (path, "equal".into())
         }
+        // The index stays out of the path, so a stage that is wrong for many words (or many
+        // cases) is one group named after the stage, not one group per position.
         (Value::Array(a), Value::Array(b)) => match a.iter().zip(b).position(|(x, y)| x != y) {
-            Some(i) => first_difference(&a[i], &b[i], format!("{path}[{i}]")),
+            Some(i) => first_difference(&a[i], &b[i], path),
             None => (path, format!("length {} vs {}", a.len(), b.len())),
         },
         (Value::String(a), Value::String(b)) => {
@@ -189,15 +218,21 @@ fn first_difference(expected: &Value, got: &Value, path: String) -> (String, Str
 fn rust_matches_the_original_except_known_diffs() {
     let cases = include_str!("../cases.jsonl");
     let known = include_str!("../known-diffs.jsonl");
-    match compare(cases, known, call) {
-        Ok(n) => assert_eq!(n, cases.lines().filter(|l| !l.trim().is_empty()).count()),
-        Err(problems) => panic!(
-            "{} difference(s), largest group first:\n{}\nFix one group and rerun: a fix can reveal \
-             differences the first one hid, so fewer matches after a fix is not by itself a regression.",
-            problems.len(),
-            problems.join("\n")
-        ),
-    }
+    let result = compare(cases, known, call, false);
+    let (checked, matched) = (result.checked, result.matched);
+    assert!(
+        result.problems.is_empty(),
+        "{matched}/{checked} cases match; {} difference(s), largest group first:\n{}\nFix one group \
+         and rerun: a fix can reveal differences the first one hid, so fewer matches after a fix \
+         is not by itself a regression.",
+        result.problems.len(),
+        result.problems.join("\n")
+    );
+    assert_eq!(
+        checked,
+        cases.lines().filter(|l| !l.trim().is_empty()).count()
+    );
+    assert_eq!(result.matched + result.known, result.checked);
 }
 
 // The checks below exercise `compare` itself with an in-memory recording.
@@ -209,14 +244,14 @@ const KNOWN: &str = "{\"fn\": \"count_words\", \"args\": [\"a\\u00a0b\"], \"actu
 fn a_known_diff_that_no_longer_differs_fails() {
     // An implementation that went back to the original's behavior for that case.
     let original = |_: &str, args: &[Value]| json!({ "ok": args[0].as_str().map_or(0, |s| s.split_ascii_whitespace().count()) });
-    let problems = compare(CASES, KNOWN, original).unwrap_err();
+    let problems = compare(CASES, KNOWN, original, false).problems;
     assert_eq!(problems, ["known-diffs.jsonl:1: count_words(\"a\u{a0}b\") matches the original again; remove the line"]);
 }
 
 #[test]
 fn a_known_diff_must_keep_its_listed_result() {
     let other = |_: &str, _: &[Value]| json!({ "ok": 3 });
-    let problems = compare(CASES, KNOWN, other).unwrap_err();
+    let problems = compare(CASES, KNOWN, other, false).problems;
     assert!(problems[0].starts_with("known-diffs.jsonl:1: count_words(\"a\u{a0}b\") now gives {\"ok\":3}, listed {\"ok\":2}"), "{problems:?}");
     assert!(
         problems[1] == "1 case(s): count_words at $.ok: number; first cases.jsonl:2 count_words(\"x y\"): original {\"ok\":2}, Rust {\"ok\":3}",
@@ -235,7 +270,7 @@ fn mismatches_are_grouped_by_where_they_first_differ() {
         Some(s) => json!({ "ok": s.replace(' ', "-") }),
         None => Value::Null,
     };
-    let problems = compare(cases, "", port).unwrap_err();
+    let problems = compare(cases, "", port, false).problems;
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(
         problems[0].starts_with(
@@ -255,8 +290,9 @@ fn stale_or_unexplained_entries_fail() {
         "",
         "{\"fn\": \"gone\", \"args\": [], \"actual\": {\"ok\": 0}, \"reason\": \" \"}\n",
         call,
+        false,
     )
-    .unwrap_err();
+    .problems;
     assert_eq!(
         problems,
         [
@@ -264,4 +300,43 @@ fn stale_or_unexplained_entries_fail() {
             "known-diffs.jsonl:1: no recorded case for this call; remove the line"
         ]
     );
+}
+
+#[test]
+fn first_divergent_stage_is_named() {
+    // A port whose `lower` stage keeps case: stage 1 is right, stage 2 is the first to differ.
+    let no_lowering = |name: &str, args: &[Value]| {
+        if name != "slugify" {
+            return call(name, args);
+        }
+        let words: Vec<String> = args[0]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        json!({ "ok": { "1-words": words, "2-lower": words, "3-slug": words.join("-") } })
+    };
+    let result = compare(
+        include_str!("../cases.jsonl"),
+        include_str!("../known-diffs.jsonl"),
+        no_lowering,
+        false,
+    );
+    assert_eq!(result.problems.len(), 1, "{:?}", result.problems);
+    assert!(
+        result.problems[0].starts_with("3 case(s): slugify at $.ok.2-lower: "),
+        "{:?}",
+        result.problems
+    );
+}
+
+#[test]
+fn match_rate_counts_matched_known_and_checked() {
+    // One case matches, one is the listed difference, one is a real mismatch.
+    let port = |_: &str, args: &[Value]| json!({ "ok": args[0].as_str().map_or(0, |s| s.split_whitespace().count()) });
+    let cases = format!("{CASES}{{\"fn\": \"count_words\", \"args\": [\"z\"], \"ok\": 2}}\n");
+    let result = compare(&cases, KNOWN, port, false);
+    assert_eq!((result.checked, result.matched, result.known), (3, 1, 1));
+    assert_eq!(result.problems.len(), 1, "{:?}", result.problems);
 }

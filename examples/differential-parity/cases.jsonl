@@ -6,3 +6,6 @@
 {"fn": "parse_level", "args": [" 3 "], "ok": 3}
 {"fn": "parse_level", "args": ["12"], "error": "ValueError: level out of range: 12"}
 {"fn": "parse_level", "args": ["x"], "error": "ValueError: invalid level: x"}
+{"fn": "slugify", "args": ["Hello World"], "ok": {"1-words": ["Hello", "World"], "2-lower": ["hello", "world"], "3-slug": "hello-world"}}
+{"fn": "slugify", "args": ["  Parity   Gate "], "ok": {"1-words": ["Parity", "Gate"], "2-lower": ["parity", "gate"], "3-slug": "parity-gate"}}
+{"fn": "slugify", "args": ["A Tiny Port"], "ok": {"1-words": ["A", "Tiny", "Port"], "2-lower": ["a", "tiny", "port"], "3-slug": "a-tiny-port"}}
