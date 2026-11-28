@@ -26,7 +26,12 @@ pub struct PortedFn {
     pub func: String,
     /// The Rust crate holding the port, in the same form.
     pub crate_dir: String,
+    /// What the tool's disable command takes: the fast-anything port id, or the rust-anything
+    /// crate name.
+    pub id: String,
     pub enabled: bool,
+    /// The original could not be read, so `enabled` is not known (rust-anything only).
+    pub unreadable: bool,
 }
 
 /// One port as `.fast/state.json` records it.
@@ -55,8 +60,9 @@ fn rel_to_root(root: &Path, path: &Path) -> String {
 // ---------------------------------------------------------------- rust-anything
 
 /// The functions each bridge crate among `manifests` (selected `Cargo.toml` paths) exports,
-/// from its `rust-anything.json`. A function is enabled when its original file holds
-/// rust-anything's `>>> rust-anything:` block marker.
+/// from its `rust-anything.json`. rust-anything writes one marker per unit into the original,
+/// `>>> rust-anything: <crate_name> is on.`; an export is enabled when its own bridge's marker
+/// is there, not when another unit's is.
 pub fn rust_anything_ports(root: &Path, manifests: &[PathBuf]) -> Vec<PortedFn> {
     let dirs: BTreeSet<&Path> = manifests.iter().filter_map(|m| m.parent()).collect();
     let mut out = Vec::new();
@@ -64,14 +70,25 @@ pub fn rust_anything_ports(root: &Path, manifests: &[PathBuf]) -> Vec<PortedFn> 
         let Some(manifest) = std::fs::read_to_string(dir.join("rust-anything.json")).ok().and_then(|t| json::parse(&t).ok()) else { continue };
         let repo = crate::project_rules::repo_of(dir);
         let crate_dir = rel_to_root(root, dir);
+        let crate_name = Some(manifest.str_of("crate_name")).filter(|n| !n.is_empty()).or_else(|| dir.file_name().and_then(|n| n.to_str())).unwrap_or_default();
+        let marker = format!(">>> rust-anything: {crate_name} is on.");
         for export in manifest.get("exports").map_or(&[][..], Value::as_array) {
             let (file, name) = (export.str_of("file"), export.str_of("name"));
             if file.is_empty() || name.is_empty() {
                 continue;
             }
             let original = repo.join(file.replace('\\', "/"));
-            let enabled = std::fs::read_to_string(&original).is_ok_and(|text| text.lines().any(|l| l.contains(">>> rust-anything:")));
-            out.push(PortedFn { tool: RUST_ANYTHING, file: rel_to_root(root, &original), func: name.to_string(), crate_dir: crate_dir.clone(), enabled });
+            let text = std::fs::read_to_string(&original);
+            let enabled = text.as_ref().is_ok_and(|t| t.lines().any(|l| l.contains(&marker)));
+            out.push(PortedFn {
+                tool: RUST_ANYTHING,
+                file: rel_to_root(root, &original),
+                func: name.to_string(),
+                crate_dir: crate_dir.clone(),
+                id: crate_name.to_string(),
+                enabled,
+                unreadable: text.is_err(),
+            });
         }
     }
     out
@@ -159,7 +176,15 @@ fn read_fast(root: &Path) -> (Vec<FastPort>, Vec<String>) {
                     let original = project.join(p.file.replace('\\', "/"));
                     let crate_dir = if p.crate_dir.is_empty() { String::new() } else { rel_to_root(root, &project.join(p.crate_dir.replace('\\', "/"))) };
                     ports.push(FastPort {
-                        ported: PortedFn { tool: FAST_ANYTHING, file: rel_to_root(root, &original), func: p.func, crate_dir, enabled: p.enabled },
+                        ported: PortedFn {
+                            tool: FAST_ANYTHING,
+                            file: rel_to_root(root, &original),
+                            func: p.func,
+                            crate_dir,
+                            id: p.id.clone(),
+                            enabled: p.enabled,
+                            unreadable: false,
+                        },
                         id: p.id,
                         original,
                         sources: p.sources,
@@ -276,12 +301,22 @@ pub fn overlap_check(ra: &[PortedFn], fa: &[PortedFn]) -> Option<Check> {
         return None;
     }
     let mut both_on = Vec::new();
+    let mut fixes = BTreeSet::new();
+    let mut undecided = Vec::new();
     let mut notes = BTreeMap::new();
     for r in ra {
         for f in fa.iter().filter(|f| f.file == r.file && f.func == r.func) {
             let at = format!("{}:{}", r.file, r.func);
+            if r.unreadable {
+                // Whether rust-anything swapped it is unknown: the check cannot pass.
+                undecided.push(format!("{at}: {} cannot be read, so it is unknown whether rust-anything crate {} is enabled", r.file, r.crate_dir));
+                continue;
+            }
             match (r.enabled, f.enabled) {
-                (true, true) => both_on.push(format!("{at}: enabled in rust-anything crate {} and in fast-anything port {}", r.crate_dir, f.crate_dir)),
+                (true, true) => {
+                    both_on.push(format!("{at}: enabled in rust-anything crate {} and in fast-anything port {} ({})", r.crate_dir, f.id, f.crate_dir));
+                    fixes.insert(format!("keep one: fast-anything disable {}, or rust-anything disable {}", f.id, r.crate_dir));
+                }
                 (false, false) => {
                     notes.insert(at.clone(), format!("{at} ported by both; neither is enabled"));
                 }
@@ -292,15 +327,22 @@ pub fn overlap_check(ra: &[PortedFn], fa: &[PortedFn]) -> Option<Check> {
             }
         }
     }
-    if !both_on.is_empty() {
+    if !both_on.is_empty() || !undecided.is_empty() {
         both_on.sort();
         both_on.dedup();
-        return Some(Check::fail(
-            "port-overlap",
-            format!("{} function(s) swapped by both tools", both_on.len()),
-            both_on,
-            "keep one: fast-anything disable <id>, or rust-anything disable <crate>",
-        ));
+        undecided.sort();
+        undecided.dedup();
+        let summary = match (both_on.len(), undecided.len()) {
+            (n, 0) => format!("{n} function(s) swapped by both tools"),
+            (0, u) => format!("{u} function(s) ported by both tools could not be checked"),
+            (n, u) => format!("{n} function(s) swapped by both tools, {u} could not be checked"),
+        };
+        let mut fix: Vec<String> = fixes.into_iter().collect();
+        if !undecided.is_empty() {
+            fix.push("make the original readable so the check can decide".to_string());
+        }
+        both_on.extend(undecided);
+        return Some(Check::fail("port-overlap", summary, both_on, fix.join("; ")));
     }
     Some(Check::pass("port-overlap", if notes.is_empty() { "no function is ported by both tools".to_string() } else { notes.into_values().collect::<Vec<_>>().join("; ") }))
 }
@@ -318,7 +360,27 @@ mod tests {
     use crate::gate::Status;
 
     fn port(tool: &'static str, file: &str, func: &str, crate_dir: &str, enabled: bool) -> PortedFn {
-        PortedFn { tool, file: file.into(), func: func.into(), crate_dir: crate_dir.into(), enabled }
+        PortedFn {
+            tool,
+            file: file.into(),
+            func: func.into(),
+            crate_dir: crate_dir.into(),
+            id: crate_dir.rsplit('/').next().unwrap_or_default().into(),
+            enabled,
+            unreadable: false,
+        }
+    }
+
+    #[test]
+    fn an_unreadable_original_that_overlaps_fails_and_one_that_does_not_is_ignored() {
+        let mut unreadable = port(RUST_ANYTHING, "src/words.py", "slugify", "rust/textkit-rs", false);
+        unreadable.unreadable = true;
+        let fast = port(FAST_ANYTHING, "src/words.py", "slugify", ".fast/ports/slugify", true);
+        let check = overlap_check(&[unreadable.clone()], &[fast]).unwrap();
+        assert_eq!(check.status, Status::Fail);
+        assert!(check.details.iter().any(|d| d.contains("src/words.py") && d.contains("cannot be read")), "{:?}", check.details);
+        let other = port(FAST_ANYTHING, "src/other.py", "g", ".fast/ports/g", true);
+        assert_eq!(overlap_check(&[unreadable], &[other]).unwrap().status, Status::Pass);
     }
 
     #[test]
@@ -330,7 +392,7 @@ mod tests {
         assert_eq!(check.id, "port-overlap");
         let text = check.details.join("\n");
         assert!(text.contains("rust/textkit-rs") && text.contains(".fast/ports/slugify"), "{text}");
-        assert_eq!(check.fix.as_deref(), Some("keep one: fast-anything disable <id>, or rust-anything disable <crate>"));
+        assert_eq!(check.fix.as_deref(), Some("keep one: fast-anything disable slugify, or rust-anything disable rust/textkit-rs"));
     }
 
     #[test]
@@ -473,6 +535,37 @@ mod tests {
         let ports = rust_anything_ports(&root, &[krate.join("Cargo.toml")]);
         assert_eq!(ports.len(), 1);
         assert_eq!((ports[0].file.as_str(), ports[0].func.as_str(), ports[0].crate_dir.as_str(), ports[0].enabled), ("src/words.py", "slugify", "rust/textkit-rs", true));
+        assert_eq!(ports[0].id, "textkit-rs", "no crate_name key: the folder name stands in");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_the_unit_whose_marker_is_in_the_file_is_enabled() {
+        let root = temp("two-bridges");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let mut manifests = Vec::new();
+        for (dir, name, func) in [("a-rs", "a-rs", "slugify"), ("b-rs", "b-rs", "titleize")] {
+            let krate = root.join("rust").join(dir);
+            std::fs::create_dir_all(&krate).unwrap();
+            std::fs::write(krate.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+            std::fs::write(
+                krate.join("rust-anything.json"),
+                format!("{{\"schema\": \"rust-anything/bridge@1\", \"root\": \"../..\", \"crate_name\": \"{name}\", \"exports\": [{{\"name\": \"{func}\", \"file\": \"src/words.py\"}}]}}"),
+            )
+            .unwrap();
+            manifests.push(krate.join("Cargo.toml"));
+        }
+        std::fs::write(
+            root.join("src").join("words.py"),
+            "# >>> rust-anything: a-rs is on. `rust-anything disable rust/a-rs` removes this block.\nx = 1\n# <<< rust-anything: a-rs\n",
+        )
+        .unwrap();
+        let ra = rust_anything_ports(&root, &manifests);
+        let enabled: Vec<(&str, bool)> = ra.iter().map(|p| (p.func.as_str(), p.enabled)).collect();
+        assert_eq!(enabled, [("slugify", true), ("titleize", false)]);
+        // A fast-anything port of the function whose unit is off is a move, not a double swap.
+        let fast = [port(FAST_ANYTHING, "src/words.py", "titleize", ".fast/ports/titleize", true)];
+        assert_eq!(overlap_check(&ra, &fast).unwrap().status, Status::Pass);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

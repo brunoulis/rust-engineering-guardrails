@@ -645,7 +645,7 @@ fn two_tools(name: &str, ra_on: bool, fast_on: bool) -> Project {
     p.write("rust/textkit-rs/Cargo.toml", "[package]\nname = \"textkit-rs\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
     p.write(
         "rust/textkit-rs/rust-anything.json",
-        "{\"schema\":\"rust-anything/bridge@1\",\"root\":\"../..\",\"language\":\"python\",\"exports\":[{\"name\":\"slugify\",\"file\":\"src/textkit/words.py\"}]}",
+        "{\"schema\":\"rust-anything/bridge@1\",\"root\":\"../..\",\"crate_name\":\"textkit-rs\",\"language\":\"python\",\"exports\":[{\"name\":\"slugify\",\"file\":\"src/textkit/words.py\"}]}",
     );
     let block = if ra_on { "# >>> rust-anything: textkit-rs is on.\n# <<< rust-anything: textkit-rs\n" } else { "" };
     p.write("src/textkit/words.py", &format!("{block}def slugify(s):\n    return s.lower()\n"));
@@ -667,7 +667,7 @@ fn same_function_swapped_by_both_tools_fails() {
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains("FAIL  port-overlap"), "{out}");
     assert!(out.contains("rust/textkit-rs") && out.contains(".fast/ports/slugify"), "both crates are named:\n{out}");
-    assert!(out.contains("keep one: fast-anything disable <id>, or rust-anything disable <crate>"), "{out}");
+    assert!(out.contains("keep one: fast-anything disable slugify, or rust-anything disable rust/textkit-rs"), "{out}");
     assert!(out.contains("pass  fast-anything-sync"), "the original still holds the recorded source:\n{out}");
 }
 
