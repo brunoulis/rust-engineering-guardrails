@@ -73,11 +73,29 @@ pub struct FileScan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateHit {
-    /// Gate check id: `unfinished`, `panic-in-result-fn` or `unsafe-docs`.
+    /// Gate check id: `unfinished`, `panic-in-result-fn`, `unsafe-docs`, `literal`,
+    /// `recording-read` or `error-path`.
     pub check: &'static str,
     pub file: String,
     pub line: usize,
     pub detail: String,
+    /// Identity without the line, for `literal` (`s<text>` or `n<f64 bits>`) and
+    /// `error-path` (`variant:<Name>` or `message:<static prefix>`); empty otherwise.
+    pub key: String,
+}
+
+/// What the test code of one file says, for the gate checks that compare production code
+/// with its tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TestTerms {
+    /// Identifiers anywhere in test code (variant names, paths, functions).
+    pub idents: BTreeSet<String>,
+    /// String literals anywhere in test code.
+    pub strings: BTreeSet<String>,
+    /// String literals inside `assert*!` macros: expected values.
+    pub assert_strings: BTreeSet<String>,
+    /// Numeric literals inside `assert*!` macros, as `f64` bits.
+    pub assert_numbers: BTreeSet<u64>,
 }
 
 /// Test inventory of one file, compared by `gate` against its last passing run.
@@ -512,6 +530,28 @@ pub fn count_tests(rel: &str, content: &str) -> Result<TestCounts, String> {
 
 #[cfg(not(feature = "ast"))]
 pub fn count_tests(_: &str, _: &str) -> Result<TestCounts, String> {
+    Err("AST engine not compiled in".into())
+}
+
+/// The file forbids `unsafe_code` at module level.
+#[cfg(feature = "ast")]
+pub fn forbids_unsafe(content: &str) -> Result<bool, String> {
+    ast::forbids_unsafe(content)
+}
+
+#[cfg(not(feature = "ast"))]
+pub fn forbids_unsafe(_: &str) -> Result<bool, String> {
+    Err("AST engine not compiled in".into())
+}
+
+/// The test vocabulary of one file (see [`TestTerms`]).
+#[cfg(feature = "ast")]
+pub fn test_terms(rel: &str, content: &str) -> Result<TestTerms, String> {
+    ast::test_terms(content, is_test_path(rel))
+}
+
+#[cfg(not(feature = "ast"))]
+pub fn test_terms(_: &str, _: &str) -> Result<TestTerms, String> {
     Err("AST engine not compiled in".into())
 }
 

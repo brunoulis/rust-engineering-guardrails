@@ -33,3 +33,9 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 **An example failed `cargo fmt --check` after being written in the auditor's style.** The tool's `rustfmt.toml` allows much longer lines than the examples' defaults. Run `cargo fmt --check` per manifest, and scope formatting to the files of the change.
 
 **A CI step held two commands.** On Windows, pwsh reports only the last command's exit code, so an earlier failure would pass unnoticed. Give each command its own step (caught in review before it shipped).
+
+## Heuristic checks
+
+**The first `recorded-literals` check flagged 90 legitimate strings in this auditor.** It compared every production literal with every string inside a test assertion, so CLI flags, labels and name tables matched. Run a new heuristic check on this repository and on rust-anything's demo fixtures before it ships. Narrow it to the shape of the shortcut it targets (here: values the code returns, and direct arguments of `assert_eq!`), and keep the near miss as a test.
+
+**Editing Rust strings with backslashes through perl broke them three times** (`replace('\\', "/")` became `replace('\', "/")`). Edit Rust that contains backslashes with exact replacements, not shell one-liners, and build right after any scripted edit.

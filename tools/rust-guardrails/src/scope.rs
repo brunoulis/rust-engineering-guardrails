@@ -27,7 +27,7 @@ fn key(path: &str) -> String {
     }
 }
 
-fn git_files(root: &Path) -> Option<BTreeSet<String>> {
+fn git_files(root: &Path, wanted: &dyn Fn(&Path) -> bool) -> Option<BTreeSet<String>> {
     let output = Command::new("git")
         .args(["-c", "core.fsmonitor=false"])
         .arg("-C")
@@ -46,7 +46,7 @@ fn git_files(root: &Path) -> Option<BTreeSet<String>> {
         if !p.components().all(|c| matches!(c, Component::Normal(_))) {
             return None;
         }
-        if selected_file(p) {
+        if wanted(p) {
             selected.insert(key(&name.replace('\\', "/")));
         }
     }
@@ -54,7 +54,13 @@ fn git_files(root: &Path) -> Option<BTreeSet<String>> {
 }
 
 pub fn discover(root: &Path, exclude: &[String], include_ignored: bool) -> Result<Inventory, String> {
-    let selected = if include_ignored { None } else { git_files(root) };
+    discover_matching(root, exclude, include_ignored, &selected_file)
+}
+
+/// The same inventory rules (Git selection, caches, child repositories) for other files,
+/// such as the fixtures and snapshots `gate` protects.
+pub fn discover_matching(root: &Path, exclude: &[String], include_ignored: bool, wanted: &dyn Fn(&Path) -> bool) -> Result<Inventory, String> {
+    let selected = if include_ignored { None } else { git_files(root, wanted) };
     let note = if include_ignored {
         "filesystem inventory (--include-ignored); child repositories and caches remain excluded"
     } else if selected.is_some() {
@@ -63,7 +69,7 @@ pub fn discover(root: &Path, exclude: &[String], include_ignored: bool) -> Resul
         "filesystem inventory: Git selection unavailable or root is not a Git repository; ignored files may be included"
     };
     let mut inventory = Inventory { files: Vec::new(), dirs_skipped: Vec::new(), note: note.into() };
-    gather(root, root, exclude, selected.as_ref(), &mut inventory)?;
+    gather(root, root, exclude, selected.as_ref(), wanted, &mut inventory)?;
     Ok(inventory)
 }
 
@@ -75,7 +81,7 @@ fn skip_dir(dir: &Path, name: &str) -> bool {
         || matches!(name, ".worktrees")
 }
 
-fn gather(root: &Path, here: &Path, exclude: &[String], selected: Option<&BTreeSet<String>>, out: &mut Inventory) -> Result<(), String> {
+fn gather(root: &Path, here: &Path, exclude: &[String], selected: Option<&BTreeSet<String>>, wanted: &dyn Fn(&Path) -> bool, out: &mut Inventory) -> Result<(), String> {
     let mut entries = fs::read_dir(here).map_err(|e| format!("{}: {e}", here.display()))?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -98,9 +104,9 @@ fn gather(root: &Path, here: &Path, exclude: &[String], selected: Option<&BTreeS
             if skip_dir(&path, &entry.file_name().to_string_lossy()) || excluded || outside_git || tool_worktrees {
                 out.dirs_skipped.push(rel);
             } else {
-                gather(root, &path, exclude, selected, out)?;
+                gather(root, &path, exclude, selected, wanted, out)?;
             }
-        } else if ty.is_file() && selected_file(&path) && !glob::any(exclude, &rel) && selected.is_none_or(|files| files.contains(&key(&rel))) {
+        } else if ty.is_file() && wanted(&path) && !glob::any(exclude, &rel) && selected.is_none_or(|files| files.contains(&key(&rel))) {
             out.files.push(path);
         }
     }

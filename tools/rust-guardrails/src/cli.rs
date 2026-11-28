@@ -59,11 +59,20 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
   checks: fmt, clippy (-D warnings), test, test-count (tests/asserts not below the last
           passing gate, #[ignore] not above it), unfinished (todo!/unimplemented!),
           panic-in-result-fn (unwrap/expect/panic! in a fn returning Result, unless the line
-          or the comment above carries `// INFALLIBLE: <why>`), unsafe-docs (`// SAFETY:`)
+          or the comment above carries `// INFALLIBLE: <why>`), unsafe-docs (`// SAFETY:`),
+          fixtures (snapshots/fixtures/cases.jsonl unchanged since the last passing gate),
+          recorded-literals (3+ returned literals equal to values the tests expect, or code
+          reading the recording), error-tests (new Err paths no test names), and when
+          configured pure-modules (#![forbid(unsafe_code)]) and write-scope (changed files)
   --skip LIST           omit checks: fmt,clippy,test (reported as skip, never as pass)
+  --accept-fixture PATH protected file whose change the user approved (repeatable)
+  --pure GLOB           module that must forbid unsafe code (repeatable; config gate.pure)
+  --write-scope GLOB    files a change may touch (repeatable; config gate.write_scope)
+  --base REF            revision the write scope compares with (default HEAD)
   --cargo-arg ARG       extra argument for cargo clippy and cargo test (repeatable, e.g. --all-features)
   --gate-baseline FILE  test-count baseline (default ROOT/.rust-guardrails/gate-baseline.json);
-                       rewritten after every passing gate. Delete it to accept fewer tests.
+                       rewritten after every passing gate; its committed version counts too,
+                       so accepting fewer tests or changed fixtures means committing it.
   stalled               printed when 3 changes in a row did not reduce the failing items:
                        stop and show the user what still fails (history: .rust-guardrails/)
 
@@ -133,6 +142,16 @@ pub struct Opts {
     pub cargo_args: Vec<String>,
     pub gate_baseline: Option<PathBuf>,
     pub add_rules: Vec<String>,
+    /// gate: globs a change may touch; empty means no write-scope check.
+    pub write_scope: Vec<String>,
+    /// gate: globs of modules that must carry `#![forbid(unsafe_code)]`.
+    pub pure: Vec<String>,
+    /// gate: fixture and snapshot globs to protect; `None` uses the defaults.
+    pub fixtures: Option<Vec<String>>,
+    /// gate: Git revision the write scope compares with (default: HEAD and the working tree).
+    pub base: Option<String>,
+    /// gate: protected files whose change the user approved for this run.
+    pub accept_fixtures: Vec<String>,
 }
 
 impl Opts {
@@ -180,6 +199,11 @@ impl Opts {
             cargo_args: vec![],
             gate_baseline: None,
             add_rules: vec![],
+            write_scope: vec![],
+            pure: vec![],
+            fixtures: None,
+            base: None,
+            accept_fixtures: vec![],
         }
     }
 
@@ -261,6 +285,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--cargo-arg" => o.cargo_args.push(next(&mut args, &a)?),
             "--verbose" | "-v" => o.verbose = true,
             "--add" => o.add_rules.push(next(&mut args, &a)?),
+            "--write-scope" => o.write_scope.push(next(&mut args, &a)?),
+            "--pure" => o.pure.push(next(&mut args, &a)?),
+            "--base" => o.base = Some(next(&mut args, &a)?),
+            "--accept-fixture" => o.accept_fixtures.push(next(&mut args, &a)?.replace('\\', "/")),
             "--gate-baseline" => o.gate_baseline = Some(PathBuf::from(next(&mut args, &a)?)),
             "--skip" => {
                 for s in next(&mut args, &a)?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -317,8 +345,15 @@ fn validate(o: &Opts) -> Result<(), String> {
     if o.cmd != Cmd::Rules && !o.add_rules.is_empty() {
         return Err("--add is only supported by rules".into());
     }
-    if o.cmd != Cmd::Gate && (!o.skip.is_empty() || !o.cargo_args.is_empty() || o.gate_baseline.is_some()) {
-        return Err("--skip, --cargo-arg and --gate-baseline are only supported by gate".into());
+    let gate_only = !o.skip.is_empty()
+        || !o.cargo_args.is_empty()
+        || o.gate_baseline.is_some()
+        || !o.write_scope.is_empty()
+        || !o.pure.is_empty()
+        || o.base.is_some()
+        || !o.accept_fixtures.is_empty();
+    if o.cmd != Cmd::Gate && gate_only {
+        return Err("--skip, --cargo-arg, --gate-baseline, --write-scope, --pure, --base and --accept-fixture are only supported by gate".into());
     }
     if o.max_file_lines == 0 || o.max_fn_lines == 0 {
         return Err("--max-file-lines and --max-fn-lines must be positive".into());

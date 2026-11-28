@@ -82,6 +82,9 @@ fn compare(
         ));
     }
     let mut checked = 0;
+    // Unlisted mismatches grouped by where they first differ: one cause usually shows up in
+    // many cases, so fix the largest group first instead of reading every failure.
+    let mut mismatches: std::collections::BTreeMap<String, (usize, String)> = Default::default();
     for (i, line) in cases
         .lines()
         .enumerate()
@@ -121,12 +124,22 @@ fn compare(
                     ));
                 }
             }
-            None if got != expected => problems.push(format!(
-                "cases.jsonl:{}: {shown}: original {expected}, Rust {got}",
-                i + 1
-            )),
+            None if got != expected => {
+                let (path, kind) = first_difference(&expected, &got, "$".into());
+                let group = format!("{name} at {path}: {kind}");
+                let example = format!(
+                    "cases.jsonl:{} {shown}: original {expected}, Rust {got}",
+                    i + 1
+                );
+                mismatches.entry(group).or_insert_with(|| (0, example)).0 += 1;
+            }
             None => {}
         }
+    }
+    let mut groups: Vec<_> = mismatches.into_iter().collect();
+    groups.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+    for (group, (count, example)) in groups {
+        problems.push(format!("{count} case(s): {group}; first {example}"));
     }
     for k in known.iter().filter(|k| !k.3) {
         problems.push(format!(
@@ -138,6 +151,37 @@ fn compare(
         Ok(checked)
     } else {
         Err(problems)
+    }
+}
+
+/// Where two outcomes first differ: a JSON path and the kind of difference. Text reports the
+/// first differing character, so a whole family of cases with the same cause shares a group.
+fn first_difference(expected: &Value, got: &Value, path: String) -> (String, String) {
+    match (expected, got) {
+        (Value::Object(a), Value::Object(b)) => {
+            let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for k in keys {
+                match (a.get(k), b.get(k)) {
+                    (Some(x), Some(y)) if x == y => {}
+                    (Some(x), Some(y)) => return first_difference(x, y, format!("{path}.{k}")),
+                    (Some(_), None) => return (format!("{path}.{k}"), "missing in Rust".into()),
+                    _ => return (format!("{path}.{k}"), "only in Rust".into()),
+                }
+            }
+            (path, "equal".into())
+        }
+        (Value::Array(a), Value::Array(b)) => match a.iter().zip(b).position(|(x, y)| x != y) {
+            Some(i) => first_difference(&a[i], &b[i], format!("{path}[{i}]")),
+            None => (path, format!("length {} vs {}", a.len(), b.len())),
+        },
+        (Value::String(a), Value::String(b)) => {
+            let at = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+            (path, format!("text from char {at}"))
+        }
+        (Value::Number(_), Value::Number(_)) => (path, "number".into()),
+        _ => (path, "type".into()),
     }
 }
 
@@ -170,9 +214,32 @@ fn a_known_diff_must_keep_its_listed_result() {
     let problems = compare(CASES, KNOWN, other).unwrap_err();
     assert!(problems[0].starts_with("known-diffs.jsonl:1: count_words(\"a\u{a0}b\") now gives {\"ok\":3}, listed {\"ok\":2}"), "{problems:?}");
     assert!(
-        problems[1].starts_with(
-            "cases.jsonl:2: count_words(\"x y\"): original {\"ok\":2}, Rust {\"ok\":3}"
+        problems[1] == "1 case(s): count_words at $.ok: number; first cases.jsonl:2 count_words(\"x y\"): original {\"ok\":2}, Rust {\"ok\":3}",
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn mismatches_are_grouped_by_where_they_first_differ() {
+    let cases = "{\"fn\": \"slug\", \"args\": [\"A b\"], \"ok\": \"a-b\"}\n\
+                 {\"fn\": \"slug\", \"args\": [\"C d\"], \"ok\": \"c-d\"}\n\
+                 {\"fn\": \"slug\", \"args\": [\"\"], \"error\": \"ValueError: empty\"}\n";
+    // A port that forgot to lowercase, and returns an empty string instead of the error.
+    let port = |_: &str, args: &[Value]| match args[0].as_str() {
+        Some("") => json!({ "ok": "" }),
+        Some(s) => json!({ "ok": s.replace(' ', "-") }),
+        None => Value::Null,
+    };
+    let problems = compare(cases, "", port).unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].starts_with(
+            "2 case(s): slug at $.ok: text from char 0; first cases.jsonl:1 slug(\"A b\")"
         ),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].starts_with("1 case(s): slug at $.error: missing in Rust;"),
         "{problems:?}"
     );
 }

@@ -7,10 +7,16 @@
 A difference from the original is either a bug in the new code or a decision the user made. Record only the second kind, and only after the user says yes, one line per case beside `Cargo.toml`:
 
 ```json
-{"fn": "count_words", "args": ["a b"], "actual": {"ok": 2}, "reason": "the user approved splitting on all Unicode whitespace"}
+{"fn": "count_words", "args": ["a\u00a0b"], "actual": {"ok": 2}, "reason": "the user approved splitting on all Unicode whitespace"}
 ```
 
 The differential test passes that case only with exactly `actual`. It fails once the case matches the original again, and it fails when no recorded case uses the line, so a forgotten exception cannot hide a regression. Remove the line then. `rust-guardrails gate` checks that every entry has `fn`, `args`, `actual` and a `reason`, rejects duplicates, and names the entries added since the last passing gate. Land those behavior changes apart from the port or refactor that preserves behavior. The format is rust-anything's, so the same file works under both tools. [examples/differential-parity](../examples/differential-parity/) is a runnable test to copy: change only its `call` function.
+
+**Read failures by difference, not by case.** The example's `compare` groups mismatches by function and by where the outcome first differs (the JSON path and the kind: `text from char 0`, `number`, `missing in Rust`), largest group first, with the first case as an example. One cause usually breaks many cases. Fix the largest group, rerun, and expect new groups to appear: the first difference can hide the next, so a drop in matches after a fix is not necessarily a regression.
+
+**Decide the numeric tolerance before porting.** Integers and strings must match exactly. Floats may need a tolerance that the user sets before the port starts, and it is recorded with the comparison. Never widen a tolerance to make a mismatch go away; changing it needs the user's approval, like a known difference.
+
+**Record the traps.** These inputs break ports of text and numeric code more than any other: Turkish `İ`/`ı`, the Kelvin sign (`K`, which lowercases to ASCII `k`), zero-width joiners and spaces, non-ASCII whitespace (no-break, ideographic) and digits (Arabic-Indic, full-width), `-0`, `NaN`, infinities, values just past an integer type's range, empty input, and lone surrogates where the source language has UTF-16 strings. Record what the original does with each before porting, add them to `cases.jsonl`, and pin the port's answer in a characterization test. [examples/differential-parity/tests/traps.rs](../examples/differential-parity/tests/traps.rs) shows the table and two proptest properties (no panic on any input, a structural law) to copy.
 
 ## Porting from TypeScript, Java, C++ or existing Rust
 

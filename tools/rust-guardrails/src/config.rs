@@ -84,6 +84,18 @@ pub fn apply(o: &mut Opts) -> Result<(), String> {
             }
         }
     }
+    for (key, flag, dest) in [("gate.write_scope", "--write-scope", &mut o.write_scope), ("gate.pure", "--pure", &mut o.pure)] {
+        if absent(flag) {
+            if let Some(v) = c.values.get(key) {
+                // INFALLIBLE: parse() validated these keys as arrays of strings.
+                *dest = v.as_array().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+            }
+        }
+    }
+    if let Some(v) = c.values.get("gate.fixtures") {
+        // INFALLIBLE: parse() validated these keys as arrays of strings.
+        o.fixtures = Some(v.as_array().iter().map(|v| v.as_str().unwrap().to_string()).collect());
+    }
     if absent("--fail-on") {
         if let Some(v) = c.values.get("ci.fail_on") {
             // INFALLIBLE: parse() validated the type and value of every known key.
@@ -162,7 +174,7 @@ fn parse(source: &str, path: PathBuf) -> Result<ProjectConfig, String> {
         }
         if line.starts_with('[') {
             let name = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or_else(|| err("invalid table"))?.trim();
-            if !["scan", "ci", "contracts"].contains(&name) {
+            if !["scan", "ci", "contracts", "gate"].contains(&name) {
                 return Err(err("unknown table"));
             }
             if !tables.insert(name.to_string()) {
@@ -204,7 +216,7 @@ fn validate_value(key: &str, v: &Value) -> Result<(), String> {
         "schema_version" if v.as_f64() == Some(1.0) => Ok(()),
         "profile" => Profile::parse(string()?).map(|_| ()).ok_or("invalid profile".into()),
         "ci.fail_on" => Severity::parse(string()?).map(|_| ()).ok_or("invalid ci.fail_on severity".into()),
-        "scan.hot" | "scan.exclude" | "contracts.critical_paths" => {
+        "scan.hot" | "scan.exclude" | "contracts.critical_paths" | "gate.write_scope" | "gate.pure" | "gate.fixtures" => {
             if matches!(v, Value::Arr(a) if a.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty()))) {
                 Ok(())
             } else {

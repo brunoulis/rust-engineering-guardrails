@@ -9,7 +9,7 @@
 //! `ROOT/.rust-guardrails/`: the test-count baseline after a passing gate, and a local
 //! run history (git-ignored there) that detects when changes stop reducing failures.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -19,6 +19,8 @@ use crate::cli::Opts;
 use crate::discovery::{self, Project};
 use crate::json::{self, obj, Value};
 use crate::scan::{self, ScanConfig, TestCounts};
+
+mod integrity;
 
 /// Checks `--skip` may omit. Source checks are cheap and cannot be skipped.
 pub const SKIPPABLE: &[&str] = &["fmt", "clippy", "test"];
@@ -66,7 +68,9 @@ impl Check {
 pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let baseline_path = o.gate_baseline.clone().unwrap_or_else(|| o.root.join(".rust-guardrails").join("gate-baseline.json"));
     // Read before anything runs: an unreadable baseline is an error, never a fresh start.
-    let previous = Baseline::read(&baseline_path)?;
+    // The committed version counts too, so editing or deleting the working copy cannot lower
+    // what the gate requires; accepting less means committing a changed baseline.
+    let previous = Baseline::merge(Baseline::read(&baseline_path)?, Baseline::read_head(&baseline_path));
     let scan_res = scan::run(scan_config)?;
     let projects = discovery::projects(&o.root, &scan_res.cargo_manifests)?;
     let mut checks = Vec::new();
@@ -111,19 +115,40 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
             Check::fail(id, format!("{} occurrence(s)", hits.len()), hits, fix)
         });
     }
-    let current = if ast { Some(count_tests(o, scan_config)) } else { None };
+    let tests = if ast { Some(count_tests(o, scan_config)) } else { None };
+    let current = tests.as_ref().map(|r| r.as_ref().map(|(files, _)| files.clone()).map_err(Clone::clone));
     checks.push(test_count_check(current.as_ref(), previous.as_ref(), &baseline_path));
     let known = known_diffs_check(&o.root, &projects);
     let known_total = known.as_ref().map(|(_, n)| *n);
     checks.extend(known.map(|(check, _)| check));
+    let protected = integrity::protected_files(o, scan_config);
+    checks.extend(integrity::fixtures_check(&protected, previous.as_ref().and_then(|p| p.fixtures.as_ref()), &o.accept_fixtures));
+    let mut untested_errors = None;
+    match tests.as_ref().map(|r| r.as_ref().map(|(_, expected)| expected)) {
+        Some(Ok(expected)) => {
+            checks.push(integrity::literals_check(&scan_res.gate_hits, expected));
+            let (check, untested) = integrity::error_tests_check(&scan_res.gate_hits, expected, previous.as_ref().and_then(|p| p.untested_errors.as_ref()));
+            checks.push(check);
+            untested_errors = Some(untested);
+        }
+        other => {
+            let why = if other.is_none() { "AST engine unavailable" } else { "test files could not be read" };
+            for id in ["recorded-literals", "error-tests"] {
+                checks.push(Check::fail(id, format!("not verified ({why})"), vec![], "see the source and test-count lines"));
+            }
+        }
+    }
+    checks.extend(integrity::pure_modules_check(o, scan_config));
+    checks.extend(integrity::write_scope_check(o));
 
     let failed: Vec<&str> = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.id).collect();
     let skipped: Vec<&str> = checks.iter().filter(|c| c.status == Status::Skip).map(|c| c.id).collect();
     let mut baseline_note = None;
     if failed.is_empty() {
-        if let Some(Ok(counts)) = &current {
-            if previous.as_ref().is_none_or(|p| p.files != *counts || p.known_diffs != known_total) {
-                Baseline::write(&baseline_path, counts, known_total)?;
+        if let (Some(Ok(counts)), Ok(fixtures)) = (&current, &protected) {
+            let next = Baseline { files: counts.clone(), known_diffs: known_total, fixtures: Some(fixtures.clone()), untested_errors: untested_errors.clone() };
+            if previous.as_ref() != Some(&next) {
+                next.write(&baseline_path)?;
                 baseline_note = Some(format!("baseline: wrote {}", baseline_path.display()));
             }
         }
@@ -399,11 +424,14 @@ fn failed_tests(stdout: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- test counts
 
-fn count_tests(o: &Opts, c: &ScanConfig) -> Result<BTreeMap<String, TestCounts>, Vec<String>> {
+/// Test counts per file, and what the tests expect: values in their asserts, the names and
+/// strings they mention, and `cases.jsonl` recordings.
+fn count_tests(o: &Opts, c: &ScanConfig) -> Result<(BTreeMap<String, TestCounts>, integrity::Expectations), Vec<String>> {
     let inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored).map_err(|e| vec![e])?;
     let manifests: Vec<_> = inventory.files.iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).cloned().collect();
     let generated = scan::rust_anything_generated(&manifests);
     let mut files = BTreeMap::new();
+    let mut expected = integrity::Expectations::default();
     let mut errors = Vec::new();
     for path in inventory.files.iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let Ok(rel) = path.strip_prefix(&o.root) else { continue };
@@ -411,16 +439,26 @@ fn count_tests(o: &Opts, c: &ScanConfig) -> Result<BTreeMap<String, TestCounts>,
         if crate::glob::any(&c.exclude, &rel) || generated.contains(path) {
             continue;
         }
-        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| scan::count_tests(&rel, &s)) {
-            Ok(n) if n == TestCounts::default() => {}
-            Ok(n) => {
-                files.insert(rel, n);
+        let read = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| Ok((scan::count_tests(&rel, &s)?, scan::test_terms(&rel, &s)?)));
+        match read {
+            Ok((n, terms)) => {
+                expected.add_terms(&terms);
+                if n != TestCounts::default() {
+                    files.insert(rel, n);
+                }
             }
             Err(e) => errors.push(format!("{rel}: {e}")),
         }
     }
+    let recordings = crate::scope::discover_matching(&c.root, &[], c.include_ignored, &|p| p.file_name().is_some_and(|n| n == "cases.jsonl")).map_err(|e| vec![e])?;
+    for path in &recordings.files {
+        match std::fs::read_to_string(path) {
+            Ok(text) => expected.add_cases(&text),
+            Err(e) => errors.push(format!("{}: {e}", path.display())),
+        }
+    }
     if errors.is_empty() {
-        Ok(files)
+        Ok((files, expected))
     } else {
         Err(errors)
     }
@@ -611,46 +649,102 @@ fn source_hash(o: &Opts, c: &ScanConfig) -> Option<String> {
     Some(format!("{hash:016x}"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Baseline {
     files: BTreeMap<String, TestCounts>,
     /// Entries in the selected `known-diffs.jsonl` files; `None` in older baselines.
     known_diffs: Option<usize>,
+    /// Hashes of the protected fixtures and snapshots; `None` in older baselines.
+    fixtures: Option<BTreeMap<String, String>>,
+    /// Error paths no test named at the last passing gate (`file|key`); `None` in older
+    /// baselines, where every current one is accepted once.
+    untested_errors: Option<BTreeSet<String>>,
 }
 
 impl Baseline {
     fn read(path: &Path) -> Result<Option<Self>, String> {
-        let source = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("gate baseline {}: {e}", path.display())),
-        };
-        let parse = || -> Result<Self, String> {
-            let v = json::parse(&source)?;
-            if v.str_of("tool") != "rust-guardrails-gate" || v.get("schema_version").and_then(Value::as_f64) != Some(1.0) {
-                return Err("expected rust-guardrails-gate schema_version 1".into());
-            }
-            let Some(Value::Obj(entries)) = v.get("files") else { return Err("files must be an object".into()) };
-            let mut files = BTreeMap::new();
-            for (file, counts) in entries {
-                let n = |key: &str| counts.get(key).and_then(Value::as_f64).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize).ok_or(format!("{file}: invalid {key}"));
-                files.insert(file.clone(), TestCounts { tests: n("tests")?, asserts: n("asserts")?, ignored: n("ignored")? });
-            }
-            let known_diffs = v.get("known_diffs").and_then(Value::as_f64).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize);
-            Ok(Baseline { files, known_diffs })
-        };
-        parse().map(Some).map_err(|e| format!("gate baseline {}: {e}", path.display()))
+        match std::fs::read_to_string(path) {
+            Ok(s) => Self::parse(&s).map(Some).map_err(|e| format!("gate baseline {}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("gate baseline {}: {e}", path.display())),
+        }
     }
 
-    fn write(path: &Path, files: &BTreeMap<String, TestCounts>, known_diffs: Option<usize>) -> Result<(), String> {
-        let t = total(files);
+    /// The version committed at `HEAD`, when the baseline is inside a Git work tree.
+    fn read_head(path: &Path) -> Option<Self> {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = path.file_name()?.to_string_lossy();
+        let out = Command::new("git").arg("-C").arg(dir).args(["show", &format!("HEAD:./{name}")]).output().ok()?;
+        out.status.success().then(|| Self::parse(&String::from_utf8_lossy(&out.stdout)).ok()).flatten()
+    }
+
+    /// The stricter of the working and committed baselines: the larger test and assert
+    /// counts, the smaller `#[ignore]` counts, the committed fixture hashes and untested set.
+    fn merge(working: Option<Self>, head: Option<Self>) -> Option<Self> {
+        let (mut w, h) = match (working, head) {
+            (w, None) => return w,
+            (None, h) => return h,
+            (Some(w), Some(h)) => (w, h),
+        };
+        for (file, hc) in h.files {
+            let e = w.files.entry(file).or_insert(hc);
+            e.tests = e.tests.max(hc.tests);
+            e.asserts = e.asserts.max(hc.asserts);
+            e.ignored = e.ignored.min(hc.ignored);
+        }
+        if let Some(hf) = h.fixtures {
+            w.fixtures.get_or_insert_with(BTreeMap::new).extend(hf);
+        }
+        if h.untested_errors.is_some() {
+            w.untested_errors = h.untested_errors;
+        }
+        w.known_diffs = w.known_diffs.or(h.known_diffs);
+        Some(w)
+    }
+
+    fn parse(source: &str) -> Result<Self, String> {
+        let v = json::parse(source)?;
+        if v.str_of("tool") != "rust-guardrails-gate" || v.get("schema_version").and_then(Value::as_f64) != Some(1.0) {
+            return Err("expected rust-guardrails-gate schema_version 1".into());
+        }
+        let Some(Value::Obj(entries)) = v.get("files") else { return Err("files must be an object".into()) };
+        let count = |v: &Value| v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize);
+        let mut files = BTreeMap::new();
+        for (file, counts) in entries {
+            let n = |key: &str| counts.get(key).and_then(count).ok_or(format!("{file}: invalid {key}"));
+            files.insert(file.clone(), TestCounts { tests: n("tests")?, asserts: n("asserts")?, ignored: n("ignored")? });
+        }
+        let fixtures = match v.get("fixtures") {
+            Some(Value::Obj(f)) => {
+                Some(f.iter().map(|(k, h)| h.as_str().map(|h| (k.clone(), h.to_string())).ok_or(format!("fixtures.{k}: expected a hash"))).collect::<Result<_, String>>()?)
+            }
+            _ => None,
+        };
+        let untested_errors = match v.get("untested_errors") {
+            Some(Value::Arr(items)) => {
+                Some(items.iter().map(|i| i.as_str().map(String::from).ok_or("untested_errors: expected strings".to_string())).collect::<Result<_, String>>()?)
+            }
+            _ => None,
+        };
+        Ok(Baseline { files, known_diffs: v.get("known_diffs").and_then(count), fixtures, untested_errors })
+    }
+
+    fn write(&self, path: &Path) -> Result<(), String> {
+        let t = total(&self.files);
         let counts = |n: &TestCounts| obj([("tests", n.tests.into()), ("asserts", n.asserts.into()), ("ignored", n.ignored.into())]);
         let doc = obj([
             ("tool", "rust-guardrails-gate".into()),
             ("schema_version", 1usize.into()),
-            ("note", "Written by `rust-guardrails gate` after a passing run. Delete it only to accept fewer tests or asserts.".into()),
+            (
+                "note",
+                "Written by `rust-guardrails gate` after a passing run. The committed version counts: to accept fewer tests or changed fixtures, commit a changed or deleted file."
+                    .into(),
+            ),
             ("totals", counts(&t)),
-            ("files", obj(files.iter().map(|(f, n)| (f.as_str(), counts(n))))),
-            ("known_diffs", known_diffs.map_or(Value::Null, Value::from)),
+            ("files", obj(self.files.iter().map(|(f, n)| (f.as_str(), counts(n))))),
+            ("known_diffs", self.known_diffs.map_or(Value::Null, Value::from)),
+            ("fixtures", self.fixtures.as_ref().map_or(Value::Null, |f| obj(f.iter().map(|(k, h)| (k.as_str(), h.as_str().into()))))),
+            ("untested_errors", self.untested_errors.as_ref().map_or(Value::Null, |u| Value::Arr(u.iter().map(|s| s.as_str().into()).collect()))),
         ]);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
@@ -675,7 +769,7 @@ mod tests {
         before.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 4, ignored: 0 });
         let mut now = BTreeMap::new();
         now.insert("tests/it.rs".to_string(), TestCounts { tests: 2, asserts: 3, ignored: 1 });
-        let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None }), Path::new("b.json"));
+        let c = test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None, fixtures: None, untested_errors: None }), Path::new("b.json"));
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: asserts 4 -> 3, ignored 0 -> 1"]);
     }
@@ -695,6 +789,9 @@ mod tests {
         before.insert("a.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
         let mut now = BTreeMap::new();
         now.insert("b.rs".to_string(), TestCounts { tests: 2, asserts: 2, ignored: 0 });
-        assert_eq!(test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None }), Path::new("b.json")).status, Status::Pass);
+        assert_eq!(
+            test_count_check(Some(&Ok(now)), Some(&Baseline { files: before, known_diffs: None, fixtures: None, untested_errors: None }), Path::new("b.json")).status,
+            Status::Pass
+        );
     }
 }

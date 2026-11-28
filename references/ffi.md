@@ -4,6 +4,8 @@ Start with a boundary inventory: exported/imported functions, generated headers,
 
 An unchanged signature can still change ownership, encoding, serialized data, generated bindings, error semantics or cancellation order. Identify the actual consuming call path and exercise it against the selected artifact; unavailable foreign consumers remain UNVERIFIED. Include schema/version, byte order, lengths, nullability and round-trip/error fixtures when serialized data crosses the boundary. `repr(C)` or generated code alone does not prove those contracts.
 
+Keep the unsafe code at the boundary. Domain logic lives in modules that carry `#![forbid(unsafe_code)]`, so the compiler rejects any unsafe there; list them in `gate.pure` so `rust-guardrails gate` checks the attribute stays. The boundary module holds every `unsafe` block, each with its `// SAFETY:` reason.
+
 | Contract | Evidence and checks |
 | --- | --- |
 | Ownership | For every pointer/handle record owner, borrow duration, transfer, retention and destruction. Pair allocation/deallocation in the same allocator/API; never free a Rust Vec with C free or reconstruct it with invented capacity. Test single release, error cleanup, and cancellation. |

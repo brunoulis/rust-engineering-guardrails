@@ -5,11 +5,12 @@ A port, or a refactor that preserves behavior, checked against the original's re
 - `cases.jsonl`: one recorded call per line, `{"fn", "args", "ok"}` or `{"fn", "args", "error"}` (rust-anything records this format).
 - `known-diffs.jsonl`: the differences the user approved, `{"fn", "args", "actual", "reason"}`.
 - `tests/differential.rs`: the test. Copy it and change only `call`.
+- `tests/traps.rs`: the inputs that usually break ports (Turkish `İ`, the Kelvin sign, joiners, non-ASCII spaces and digits, `-0`, `NaN`, values past an integer's range), pinned in a table, plus two proptest properties.
 
 ```sh
 cargo test --manifest-path examples/differential-parity/Cargo.toml --locked
 ```
 
-Every case must match exactly, except the listed ones, which must give exactly `actual`. A listed case that matches the original again fails ("remove the line"), and so does a line no recorded case uses. A forgotten exception therefore cannot hide a regression. The three `compare` tests run each of those failures. `rust-guardrails gate` additionally checks each entry's fields and reason, and names the entries added since the last passing gate.
+Every case must match exactly, except the listed ones, which must give exactly `actual`. A listed case that matches the original again fails ("remove the line"), and so does a line no recorded case uses. A forgotten exception therefore cannot hide a regression. Unlisted mismatches are grouped by where they first differ, largest group first, so one cause shows up as one line. The `compare` tests run each of those failures. `rust-guardrails gate` additionally checks each entry's fields and reason, and names the entries added since the last passing gate.
 
-The example's one difference is real: the original split words on ASCII whitespace only, and the port splits on all Unicode whitespace (`a b` is two words). Comparison is exact. Agree a float tolerance with the user before porting, and never widen it to hide a mismatch.
+The example's one difference is real: the original split words on ASCII whitespace only, and the port splits on all Unicode whitespace (`"a\u{a0}b"` is two words). Comparison is exact. Agree a float tolerance with the user before porting, and never widen it to hide a mismatch.

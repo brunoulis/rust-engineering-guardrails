@@ -320,3 +320,110 @@ fn known_diffs_of_bridge_crates_are_left_to_rust_anything() {
     let out = stdout(&p.gate(&[]));
     assert!(!out.contains("known-diffs"), "{out}");
 }
+
+// ---------------------------------------------------------------- shortcuts AI-written code takes
+
+#[cfg(feature = "ast")]
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=gate-test", "-c", "user.email=gate-test@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs")
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn results_the_tests_expect_cannot_be_written_into_the_code() {
+    let p = Project::new("hardcoded");
+    p.write("src/lib.rs", "pub fn answer(q: &str) -> String {\n    match q {\n        \"first question\" => \"the first answer\".into(),\n        \"second question\" => \"the second answer\".into(),\n        _ => \"the third answer\".into(),\n    }\n}\n");
+    p.write("tests/it.rs", "#[test]\nfn answers() {\n    assert_eq!(demo::answer(\"first question\"), \"the first answer\");\n    assert_eq!(demo::answer(\"second question\"), \"the second answer\");\n    assert_eq!(demo::answer(\"x\"), \"the third answer\");\n}\n");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  recorded-literals  3 results the tests expect are written into the code\n      src/lib.rs:3 \"the first answer\""), "{out}");
+    // A legitimate constant is marked; two remaining matches stay below the threshold.
+    p.write("src/lib.rs", "pub fn answer(q: &str) -> String {\n    match q {\n        // recorded-literal: the documented greeting\n        \"first question\" => \"the first answer\".into(),\n        \"second question\" => \"the second answer\".into(),\n        _ => \"the third answer\".into(),\n    }\n}\n");
+    assert!(stdout(&p.gate(&[])).contains("pass  recorded-literals  2 result(s) also expected by tests (fails from 3)"));
+    p.write("src/lib.rs", "pub fn answer(_: &str) -> String {\n    include_str!(\"../cases.jsonl\").into()\n}\n");
+    assert!(stdout(&p.gate(&[])).contains("FAIL  recorded-literals  production code reads the recording\n      src/lib.rs:2 include_str!(\"../cases.jsonl\")"));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn fixtures_cannot_change_without_the_users_approval() {
+    let p = Project::new("fixtures");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    std::fs::create_dir_all(p.0.join("tests/fixtures")).unwrap();
+    p.write("tests/fixtures/expected.json", "{\"total\": 3}\n");
+    assert!(stdout(&p.gate(&[])).contains("pass  fixtures           0 protected file(s) unchanged (1 new, recorded when the gate passes)"));
+    p.write("tests/fixtures/expected.json", "{\"total\": 4}\n");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  fixtures           1 protected file(s) changed\n      tests/fixtures/expected.json: changed since the last passing gate"), "{out}");
+    assert!(stdout(&p.gate(&["--accept-fixture", "tests/fixtures/expected.json"])).contains("pass  fixtures           1 protected file(s) unchanged"));
+    assert!(stdout(&p.gate(&[])).contains("pass  fixtures           1 protected file(s) unchanged"), "the approved content is the new baseline");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn new_error_paths_need_a_test_that_names_them() {
+    let p = Project::new("error-tests");
+    let lib = |extra: &str| {
+        format!("pub enum E {{ Empty, Range{extra} }}\npub fn level(s: &str) -> Result<u8, E> {{\n    if s.is_empty() {{ return Err(E::Empty); }}\n    if s.len() > 3 {{ return Err(E::Range); }}\n{}    s.parse().map_err(|_| E::Range)\n}}\n", if extra.is_empty() { "" } else { "    if s == \"?\" { return Err(E::Unknown); }\n" })
+    };
+    p.write("src/lib.rs", &lib(""));
+    p.write("tests/it.rs", "#[test]\nfn empty() {\n    assert!(matches!(demo::level(\"\"), Err(demo::E::Empty)));\n}\n");
+    let first = stdout(&p.gate(&[]));
+    assert!(first.contains("pass  error-tests        2 error path(s), 1 without a test (recorded as existing debt on this first gate)"), "{first}");
+    p.write("src/lib.rs", &lib(", Unknown"));
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  error-tests        1 new error path(s) without a test\n      src/lib.rs:5 Err(E::Unknown): no test names `Unknown`"), "{out}");
+    p.write(
+        "tests/it.rs",
+        "#[test]\nfn empty() {\n    assert!(matches!(demo::level(\"\"), Err(demo::E::Empty)));\n    assert!(matches!(demo::level(\"?\"), Err(demo::E::Unknown)));\n}\n",
+    );
+    assert!(stdout(&p.gate(&[])).contains("pass  error-tests        3 error path(s), 1 without a test"));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn pure_modules_must_forbid_unsafe() {
+    let p = Project::new("pure");
+    p.write("src/lib.rs", "pub mod domain;\npub use domain::parse;\n");
+    std::fs::create_dir_all(p.0.join("src/domain")).unwrap();
+    p.write("src/domain/mod.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    let out = stdout(&p.gate(&["--pure", "src/domain/*"]));
+    assert!(out.contains("FAIL  pure-modules       1 pure module(s) allow unsafe code\n      src/domain/mod.rs: no `#![forbid(unsafe_code)]` here or in its crate root"), "{out}");
+    p.write("src/domain/mod.rs", &format!("#![forbid(unsafe_code)]\n{CLEAN_LIB}"));
+    assert!(stdout(&p.gate(&["--pure", "src/domain/*"])).contains("pass  pure-modules       1 module(s) forbid unsafe code"));
+    assert!(stdout(&p.gate(&["--pure", "src/domian/*"])).contains("FAIL  pure-modules       gate.pure matches no production file"), "a mistyped glob is not a pass");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn changes_outside_the_write_scope_fail_and_the_committed_baseline_counts() {
+    let p = Project::new("scope");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    git(&p.0, &["init", "-q"]);
+    assert_eq!(p.gate(&[]).status.code(), Some(0));
+    git(&p.0, &["add", "-A"]);
+    git(&p.0, &["commit", "-q", "-m", "start"]);
+    p.write("src/lib.rs", &format!("{CLEAN_LIB}// changed\n"));
+    p.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.2.0\"\nedition = \"2021\"\n");
+    let out = stdout(&p.gate(&["--write-scope", "src/*"]));
+    assert!(out.contains("FAIL  write-scope        1 changed file(s) outside the agreed scope\n      Cargo.toml: outside gate.write_scope"), "{out}");
+    git(&p.0, &["checkout", "--", "Cargo.toml"]);
+    let inside = stdout(&p.gate(&["--write-scope", "src/*"]));
+    assert!(inside.contains("pass  write-scope        1 changed file(s) against HEAD, all within gate.write_scope"), "{inside}");
+    // Deleting the working baseline does not lower what the gate requires: HEAD still counts.
+    std::fs::remove_file(p.baseline()).unwrap();
+    p.write("tests/it.rs", "#[test]\nfn a() {\n    assert_eq!(demo::parse(\"1\"), Ok(1));\n}\n");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  test-count         1 tests, 1 asserts, 0 ignored; last passing gate had 2 tests, 3 asserts"), "{out}");
+}

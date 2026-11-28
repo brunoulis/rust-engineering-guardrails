@@ -13,13 +13,13 @@
 
 use proc_macro2::Span;
 use std::path::{Component, Path, PathBuf};
-use syn::parse::ParseStream;
+use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, GenericArgument, PathArguments, Token, Type};
 
-use super::{FileScan, GateHit, ModuleRef, TestCounts, TypeStat};
+use super::{FileScan, GateHit, ModuleRef, TestCounts, TestTerms, TypeStat};
 use crate::model::{excerpt, Confidence, Finding};
 use crate::rules;
 
@@ -115,6 +115,132 @@ pub fn count_tests(content: &str, test_file: bool) -> Result<TestCounts, String>
     let mut c = Counter { test_depth: usize::from(test_file || is_test_attr(&file.attrs)), counts: TestCounts::default() };
     c.visit_file(&file);
     Ok(c.counts)
+}
+
+/// Identifiers and literals of the test code in one file. Test regions are the whole file
+/// for `tests/` files and `#![cfg(test)]`, otherwise the `#[cfg(test)]`/`#[test]` items. Tokens
+/// are read inside macros too, so `assert!(matches!(e, Error::Empty))` mentions `Empty`.
+pub fn test_terms(content: &str, test_file: bool) -> Result<TestTerms, String> {
+    use proc_macro2::TokenTree;
+    fn walk(items: &[syn::Item], out: &mut Vec<(usize, usize)>) {
+        for item in items {
+            let attrs: &[Attribute] = match item {
+                syn::Item::Fn(n) => &n.attrs,
+                syn::Item::Mod(n) => &n.attrs,
+                syn::Item::Impl(n) => &n.attrs,
+                syn::Item::Const(n) => &n.attrs,
+                syn::Item::Static(n) => &n.attrs,
+                syn::Item::Struct(n) => &n.attrs,
+                syn::Item::Enum(n) => &n.attrs,
+                syn::Item::Macro(n) => &n.attrs,
+                syn::Item::Trait(n) => &n.attrs,
+                _ => &[],
+            };
+            if is_test_attr(attrs) {
+                out.push((item.span().start().line, item.span().end().line));
+                continue;
+            }
+            match item {
+                syn::Item::Mod(m) => {
+                    if let Some((_, items)) = &m.content {
+                        walk(items, out);
+                    }
+                }
+                syn::Item::Impl(i) => {
+                    for f in i.items.iter().filter_map(|it| if let syn::ImplItem::Fn(f) = it { Some(f) } else { None }).filter(|f| is_test_attr(&f.attrs)) {
+                        out.push((f.span().start().line, f.span().end().line));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    /// A value an equality assertion expects: a literal argument, possibly inside `Ok`,
+    /// `Some`, `String::from`, `.into()`/`.to_string()`, `&`, an array or `vec!`. Literals
+    /// nested in other calls are inputs, not expected values.
+    fn expected(e: &Expr, terms: &mut TestTerms) {
+        let number = |digits: &str| digits.parse::<f64>().ok().map(|v| (v + 0.0).to_bits());
+        match without_parens(e) {
+            Expr::Lit(l) => match &l.lit {
+                syn::Lit::Str(s) => {
+                    terms.assert_strings.insert(s.value());
+                }
+                syn::Lit::Int(n) => terms.assert_numbers.extend(number(n.base10_digits())),
+                syn::Lit::Float(n) => terms.assert_numbers.extend(number(n.base10_digits())),
+                _ => {}
+            },
+            Expr::Call(c) if c.args.len() == 1 => {
+                if let Expr::Path(p) = &*c.func {
+                    if p.path.segments.last().is_some_and(|s| matches!(s.ident.to_string().as_str(), "Ok" | "Some" | "from")) {
+                        expected(&c.args[0], terms);
+                    }
+                }
+            }
+            Expr::MethodCall(m) if m.args.is_empty() && matches!(m.method.to_string().as_str(), "into" | "to_string" | "to_owned") => expected(&m.receiver, terms),
+            Expr::Reference(r) => expected(&r.expr, terms),
+            Expr::Array(a) => a.elems.iter().for_each(|x| expected(x, terms)),
+            Expr::Macro(m) if m.mac.path.is_ident("vec") => {
+                if let Ok(items) = m.mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+                    items.iter().for_each(|x| expected(x, terms));
+                }
+            }
+            _ => {}
+        }
+    }
+    fn collect(tokens: proc_macro2::TokenStream, ranges: &[(usize, usize)], terms: &mut TestTerms) {
+        let mut iter = tokens.into_iter().peekable();
+        while let Some(tt) = iter.next() {
+            let line = tt.span().start().line;
+            let inside = ranges.iter().any(|&(s, e)| (s..=e).contains(&line));
+            match tt {
+                TokenTree::Ident(i) => {
+                    let name = i.to_string();
+                    let equality = name.ends_with("assert_eq") || name.ends_with("assert_ne");
+                    if inside && equality && matches!(iter.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') {
+                        iter.next();
+                        if let Some(TokenTree::Group(g)) = iter.next() {
+                            if let Ok(args) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(g.stream()) {
+                                args.iter().take(2).for_each(|a| expected(a, terms));
+                            }
+                            collect(g.stream(), ranges, terms);
+                        }
+                        continue;
+                    }
+                    if inside {
+                        terms.idents.insert(name);
+                    }
+                }
+                TokenTree::Literal(l) if inside => {
+                    if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&l.to_string()) {
+                        terms.strings.insert(s.value());
+                    }
+                }
+                TokenTree::Group(g) => collect(g.stream(), ranges, terms),
+                _ => {}
+            }
+        }
+    }
+    let file = syn::parse_file(content).map_err(|e| {
+        let at = e.span().start();
+        format!("syn parse error at {}:{}: {e}", at.line, at.column + 1)
+    })?;
+    let mut ranges = Vec::new();
+    if test_file || is_test_attr(&file.attrs) {
+        ranges.push((1, usize::MAX));
+    } else {
+        walk(&file.items, &mut ranges);
+    }
+    let mut terms = TestTerms::default();
+    if !ranges.is_empty() {
+        collect(content.parse().map_err(|e| format!("tokenize: {e}"))?, &ranges, &mut terms);
+    }
+    Ok(terms)
+}
+
+/// The module (file) carries `#![forbid(unsafe_code)]`, alone or among other lints.
+pub fn forbids_unsafe(content: &str) -> Result<bool, String> {
+    let file = syn::parse_file(content).map_err(|e| format!("syn parse error: {e}"))?;
+    Ok(file.attrs.iter().any(|a| a.path().is_ident("forbid") && matches!(&a.meta, syn::Meta::List(l) if l.tokens.to_string().split(',').any(|t| t.trim() == "unsafe_code"))))
 }
 
 struct Visitor<'a> {
@@ -454,6 +580,59 @@ fn returns_result(output: &syn::ReturnType) -> bool {
     matches!(&**ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident.to_string().ends_with("Result")))
 }
 
+/// The `f64` bits of a decimal literal with at least 5 significant digits that is not a
+/// power of two or one below it (`65536`, `u32::MAX`): numbers worth comparing with the
+/// values tests expect. Round numbers such as `100000` have one significant digit.
+fn significant_number(digits: &str) -> Option<u64> {
+    let mantissa = digits.split(['e', 'E']).next().unwrap_or(digits);
+    let significant = mantissa.replace('.', "");
+    let significant = significant.trim_start_matches('0').trim_end_matches('0');
+    if significant.len() < 5 {
+        return None;
+    }
+    let value: f64 = digits.parse().ok()?;
+    if value.fract() == 0.0 && value < 1.8e19 {
+        let n = value as u64;
+        if n.is_power_of_two() || n.wrapping_add(1).is_power_of_two() {
+            return None;
+        }
+    }
+    Some((value + 0.0).to_bits())
+}
+
+/// The condition compares a value with a literal (`x == "abc"`, `n > 100`, `matches!(x, 3)`).
+fn compares_literal(cond: &Expr) -> bool {
+    let is_lit = |e: &Expr| matches!(without_parens(e), Expr::Lit(_)) || matches!(without_parens(e), Expr::Reference(r) if matches!(*r.expr, Expr::Lit(_)));
+    match without_parens(cond) {
+        Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => compares_literal(&b.left) || compares_literal(&b.right),
+        Expr::Binary(b) => is_lit(&b.left) || is_lit(&b.right),
+        Expr::Unary(u) => compares_literal(&u.expr),
+        Expr::Let(l) => pattern_has_literal(&l.pat),
+        Expr::Macro(m) if m.mac.path.is_ident("matches") => m.mac.tokens.clone().into_iter().any(|t| matches!(t, proc_macro2::TokenTree::Literal(_))),
+        _ => false,
+    }
+}
+
+fn pattern_has_literal(p: &syn::Pat) -> bool {
+    match p {
+        syn::Pat::Lit(_) | syn::Pat::Range(_) => true,
+        syn::Pat::Or(o) => o.cases.iter().any(pattern_has_literal),
+        syn::Pat::Tuple(t) => t.elems.iter().any(pattern_has_literal),
+        syn::Pat::TupleStruct(t) => t.elems.iter().any(pattern_has_literal),
+        syn::Pat::Slice(s) => s.elems.iter().any(pattern_has_literal),
+        syn::Pat::Struct(s) => s.fields.iter().any(|f| pattern_has_literal(&f.pat)),
+        syn::Pat::Reference(r) => pattern_has_literal(&r.pat),
+        syn::Pat::Paren(p) => pattern_has_literal(&p.pat),
+        syn::Pat::Ident(i) => i.subpat.as_ref().is_some_and(|(_, p)| pattern_has_literal(p)),
+        _ => false,
+    }
+}
+
+/// A recording of expected results: `cases.jsonl`, `known-diffs.jsonl` or an insta snapshot.
+fn is_recording(path: &str) -> bool {
+    path.ends_with("cases.jsonl") || path.ends_with("known-diffs.jsonl") || path.ends_with(".snap")
+}
+
 /// Report rules whose occurrence also fails a gate check.
 fn gate_check(rule: &str) -> Option<&'static str> {
     match rule {
@@ -561,7 +740,166 @@ impl Visitor<'_> {
         if self.out.gate_hits.iter().rev().take(16).any(|h| h.check == check && h.line == line) {
             return;
         }
-        self.out.gate_hits.push(GateHit { check, file: self.rel.to_string(), line, detail: line_text(self.lines, line) });
+        self.out.gate_hits.push(GateHit { check, file: self.rel.to_string(), line, detail: line_text(self.lines, line), key: String::new() });
+    }
+
+    /// A gate signal with its own identity and description; one per check, line and key.
+    fn gate_signal(&mut self, check: &'static str, line: usize, key: String, detail: String) {
+        if !self.out.gate_hits.iter().any(|h| h.check == check && h.line == line && h.key == key) {
+            self.out.gate_hits.push(GateHit { check, file: self.rel.to_string(), line, detail, key });
+        }
+    }
+
+    /// The line, or the statement it belongs to, carries `// <marker> <reason>`.
+    fn marked(&self, line: usize, marker: &str) -> bool {
+        let has = |l: usize| self.adjacent_comments(l).is_some_and(|t| t.split_once(marker).is_some_and(|(_, why)| why.chars().any(char::is_alphanumeric)));
+        has(line) || (self.stmt_line > 0 && self.stmt_line < line && has(self.stmt_line))
+    }
+
+    /// Literals a function returns as its answer. A literal counts when it is returned
+    /// unconditionally (`fn solve() -> u64 { 12345 }`) or from a branch chosen by comparing a
+    /// value with a literal (`if x == "abc"`, a `match` with literal patterns): a lookup of
+    /// inputs. Branches chosen by computed conditions or by enum variants (name tables) do
+    /// not count; neither do `Err` values or literals used as patterns or arguments.
+    fn results(&mut self, e: &Expr, counted: bool) {
+        match without_parens(e) {
+            Expr::Lit(l) if counted => self.output_literal(&l.lit),
+            Expr::Call(c) if c.args.len() == 1 => {
+                if let Expr::Path(p) = &*c.func {
+                    if p.path.segments.last().is_some_and(|s| matches!(s.ident.to_string().as_str(), "Ok" | "Some" | "from")) {
+                        self.results(&c.args[0], counted);
+                    }
+                }
+            }
+            Expr::MethodCall(m) if m.args.is_empty() && matches!(m.method.to_string().as_str(), "into" | "to_string" | "to_owned") => self.results(&m.receiver, counted),
+            Expr::Block(b) => self.block_results(&b.block, counted),
+            Expr::Unsafe(b) => self.block_results(&b.block, counted),
+            Expr::If(i) => {
+                let lookup = compares_literal(&i.cond);
+                self.block_results(&i.then_branch, lookup);
+                if let Some((_, other)) = &i.else_branch {
+                    self.results(other, lookup);
+                }
+            }
+            Expr::Match(m) => {
+                let lookup = m.arms.iter().any(|arm| pattern_has_literal(&arm.pat));
+                m.arms.iter().for_each(|arm| self.results(&arm.body, lookup));
+            }
+            Expr::Return(r) => {
+                if let Some(e) = &r.expr {
+                    self.results(e, counted);
+                }
+            }
+            Expr::ForLoop(l) => self.block_results(&l.body, false),
+            Expr::While(l) => self.block_results(&l.body, false),
+            Expr::Loop(l) => self.block_results(&l.body, false),
+            _ => {}
+        }
+    }
+
+    /// The tail expression and every `return` reachable through the statements of a block.
+    fn block_results(&mut self, block: &syn::Block, counted: bool) {
+        let n = block.stmts.len();
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            if let syn::Stmt::Expr(e, semi) = stmt {
+                if i + 1 == n && semi.is_none() {
+                    self.results(e, counted);
+                } else if matches!(e, Expr::If(_) | Expr::Match(_) | Expr::Return(_) | Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) | Expr::Block(_)) {
+                    // A statement only returns through an explicit `return` inside it.
+                    self.statement_returns(e, counted);
+                }
+            }
+        }
+    }
+
+    fn statement_returns(&mut self, e: &Expr, counted: bool) {
+        match e {
+            Expr::Return(_) => self.results(e, counted),
+            Expr::If(i) => {
+                let lookup = compares_literal(&i.cond);
+                self.returns_in(&i.then_branch, lookup);
+                if let Some((_, other)) = &i.else_branch {
+                    self.statement_returns(other, lookup);
+                }
+            }
+            Expr::Match(m) => {
+                let lookup = m.arms.iter().any(|arm| pattern_has_literal(&arm.pat));
+                m.arms.iter().for_each(|arm| self.statement_returns(&arm.body, lookup));
+            }
+            Expr::Block(b) => self.returns_in(&b.block, counted),
+            Expr::ForLoop(l) => self.returns_in(&l.body, false),
+            Expr::While(l) => self.returns_in(&l.body, false),
+            Expr::Loop(l) => self.returns_in(&l.body, false),
+            _ => {}
+        }
+    }
+
+    fn returns_in(&mut self, block: &syn::Block, counted: bool) {
+        for stmt in &block.stmts {
+            if let syn::Stmt::Expr(e, _) = stmt {
+                self.statement_returns(e, counted);
+            }
+        }
+    }
+
+    /// A literal that may be a computed result. Strings of 8+ characters and numbers with 5+
+    /// significant digits that are not powers of two (the thresholds rust-anything uses) are
+    /// recorded; `gate` compares them with the values the tests expect.
+    fn output_literal(&mut self, lit: &syn::Lit) {
+        let line = line_of(lit.span());
+        let (key, shown) = match lit {
+            syn::Lit::Str(s) if s.value().chars().count() >= 8 => {
+                let v = s.value();
+                (format!("s{v}"), format!("{:?}", excerpt(&v, 40)))
+            }
+            syn::Lit::Int(i) => match significant_number(i.base10_digits()) {
+                Some(bits) => (format!("n{bits}"), i.base10_digits().to_string()),
+                None => return,
+            },
+            syn::Lit::Float(f) => match significant_number(f.base10_digits()) {
+                Some(bits) => (format!("n{bits}"), f.base10_digits().to_string()),
+                None => return,
+            },
+            _ => return,
+        };
+        if !self.marked(line, "recorded-literal:") {
+            self.gate_signal("literal", line, key, shown);
+        }
+    }
+
+    /// An error the code can return: `Err(Kind::Variant..)` or `Err("message ..")`.
+    fn error_path(&mut self, arg: &Expr, line: usize) {
+        fn variant(path: &syn::Path) -> Option<String> {
+            let last = path.segments.last()?.ident.to_string();
+            (last.starts_with(|c: char| c.is_ascii_uppercase()) && !matches!(last.as_str(), "Box" | "String" | "Some" | "Ok" | "None")).then_some(last)
+        }
+        fn message(expr: &Expr) -> Option<String> {
+            match without_parens(expr) {
+                Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
+                Expr::Macro(m) => m.mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).ok()?.first().and_then(message),
+                Expr::MethodCall(m) if matches!(m.method.to_string().as_str(), "into" | "to_string" | "to_owned") => message(&m.receiver),
+                Expr::Call(c) => c.args.first().and_then(message),
+                _ => None,
+            }
+        }
+        let arg = without_parens(arg);
+        let found = match arg {
+            Expr::Path(p) => variant(&p.path).map(|v| (format!("variant:{v}"), path_string(&p.path))),
+            Expr::Struct(s) => variant(&s.path).map(|v| (format!("variant:{v}"), path_string(&s.path))),
+            Expr::Call(c) => match &*c.func {
+                Expr::Path(p) if variant(&p.path).is_some() => variant(&p.path).map(|v| (format!("variant:{v}"), format!("{}(..)", path_string(&p.path)))),
+                _ => None,
+            },
+            _ => None,
+        }
+        .or_else(|| {
+            let text = message(arg)?;
+            let prefix = text.split('{').next().unwrap_or("").trim().to_string();
+            (prefix.chars().count() >= 4).then(|| (format!("message:{prefix}"), format!("{:?}", excerpt(&text, 50))))
+        });
+        if let Some((key, shown)) = found {
+            self.gate_signal("error-path", line, key, format!("Err({shown})"));
+        }
     }
 
     /// `unwrap`/`expect`/`panic!` inside a fn returning `Result` fails the gate unless the
@@ -737,7 +1075,10 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         }
         self.check_fn_len(&name, f.sig.fn_token.span, &f.block);
         // `fn_name` is also how `process::exit` in `main` is recognized as expected.
-        self.in_fn(&f.sig, |v| visit::visit_item_fn(v, f));
+        self.in_fn(&f.sig, |v| {
+            v.block_results(&f.block, true);
+            visit::visit_item_fn(v, f);
+        });
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
@@ -751,7 +1092,10 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             }
         }
         self.check_fn_len(&name, f.sig.fn_token.span, &f.block);
-        self.in_fn(&f.sig, |v| visit::visit_impl_item_fn(v, f));
+        self.in_fn(&f.sig, |v| {
+            v.block_results(&f.block, true);
+            visit::visit_impl_item_fn(v, f);
+        });
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
@@ -907,6 +1251,15 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
         let awaited = std::mem::take(&mut self.awaited_next);
         if let Expr::Path(p) = &*c.func {
+            if p.path.is_ident("Err") {
+                if let Some(arg) = c.args.first() {
+                    self.error_path(arg, line_of(p.path.segments[0].ident.span()));
+                }
+                visit::visit_expr_call(self, c);
+                return;
+            }
+        }
+        if let Expr::Path(p) = &*c.func {
             let path = path_string(&p.path);
             let last = p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
             let line = p.path.segments.last().map_or(0, |s| line_of(s.ident.span()));
@@ -938,6 +1291,15 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             } else if in_loop && (ends("Vec::with_capacity") || ends("String::with_capacity") || ends("Box::new")) {
                 self.push("allocation_in_loop", line, Some(format!("`{path}`")));
             }
+            // Naming the recording is fine (a test harness does); reading it in production
+            // code means looking results up instead of computing them.
+            if matches!(last.as_str(), "read_to_string" | "read" | "open" | "read_to_end") {
+                if let Some(Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. })) = c.args.first().map(without_parens) {
+                    if is_recording(&s.value()) {
+                        self.gate_signal("recording-read", line, String::new(), format!("{path}({:?})", s.value()));
+                    }
+                }
+            }
             if BLOCKING_OFFLOAD.contains(&last.as_str()) {
                 // `spawn_blocking(|| ..)`, `thread::spawn(|| ..)`, `thread::scope(|s| ..)`:
                 // the closure runs on a blocking thread. (`tokio::spawn(async {..})` stays
@@ -960,6 +1322,23 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             "panic" => {
                 self.push("panic_in_library", line, None);
                 self.panic_in_result_fn(line);
+            }
+            // Production code that loads the recording looks results up instead of computing them.
+            "include_str" | "include_bytes" => {
+                if let Ok(syn::Lit::Str(s)) = mac.parse_body::<syn::Lit>() {
+                    let v = s.value();
+                    if is_recording(&v) {
+                        self.gate_signal("recording-read", line, String::new(), format!("{name}!({v:?})"));
+                    }
+                }
+            }
+            // anyhow/eyre: an error returned from here.
+            "bail" | "anyhow" | "eyre" => {
+                if let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+                    if let Some(first) = args.first() {
+                        self.error_path(first, line);
+                    }
+                }
             }
             _ => {}
         }
@@ -1115,6 +1494,43 @@ mod tests {
         let src = "fn a() { todo!() }\nunsafe impl Send for S {}\n// SAFETY: S owns no thread-bound data at all.\nunsafe impl Sync for S {}\npub unsafe fn f() {}\nfn g(p: *const u8) -> u8 { unsafe { *p } }\n";
         assert_eq!(gate_of(src), [("unfinished", 1), ("unsafe-docs", 2), ("unsafe-docs", 5), ("unsafe-docs", 6)]);
         assert_eq!(gate_of("#[cfg(test)]\nmod tests { fn a() -> Result<(), E> { todo!(); v.unwrap(); Ok(()) } }"), []);
+    }
+
+    fn signals(src: &str, check: &str) -> Vec<(usize, String)> {
+        scan("f.rs", src, 80).unwrap().gate_hits.into_iter().filter(|h| h.check == check).map(|h| (h.line, h.key)).collect()
+    }
+
+    #[test]
+    fn only_returned_literals_are_results() {
+        let src = "fn f(x: &str) -> Result<String, E> {\n    if x == \"a\" { return Ok(\"hello world\".into()); }\n    if x == \"b\" { return Ok(\"short\".into()); }\n    if x == \"c\" { return Ok(12345.to_string()); }\n    if x == \"d\" { return Ok(100000.to_string()); }\n    if x == \"e\" {\n        // recorded-literal: a published constant\n        return Ok(3.14159.to_string());\n    }\n    let label = \"not returned at all\";\n    match x { \"--format\" => Ok(\"formatted output\".into()), _ => Err(E::Bad(format!(\"bad input value {x}\"))) }\n}\nimpl S { fn name(&self) -> &str { \"a long method name\" } }\nimpl Kind { fn label(self) -> &'static str { match self { Kind::A => \"first variant name\", Kind::B => \"second variant name\" } } }\nfn queue(h: &[u8]) -> &'static str { if h.iter().any(|b| *b > 3) { \"computed label one\" } else { \"computed label two\" } }\nfn find(xs: &[u32]) -> u32 { for x in xs { if *x == 7 { return 98765; } } 0 }\n";
+        let keys: std::collections::BTreeSet<String> = signals(src, "literal").into_iter().map(|(_, k)| k).collect();
+        let want: std::collections::BTreeSet<String> =
+            ["shello world".to_string(), format!("n{}", 12345f64.to_bits()), "sformatted output".into(), "sa long method name".into(), format!("n{}", 98765f64.to_bits())].into();
+        assert_eq!(keys, want);
+    }
+
+    #[test]
+    fn reading_the_recording_is_flagged() {
+        let src = "fn f() -> &'static str { include_str!(\"../cases.jsonl\") }\nfn g() { let _ = std::fs::read_to_string(\"tests/cases.jsonl\"); }\n";
+        assert_eq!(signals(src, "recording-read").iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn error_paths_are_variants_or_static_message_prefixes() {
+        let src = "fn f(x: u8) -> Result<u8, E> {\n    if x == 0 { return Err(E::Empty); }\n    if x == 1 { return Err(ParseError::Range { at: x }); }\n    if x == 2 { return Err(format!(\"invalid level: {x}\")); }\n    if x == 3 { anyhow::bail!(\"config missing {}\", x); }\n    if x == 4 { return Err(e); }\n    Err(\"no\".into())\n}\n";
+        let keys: Vec<String> = signals(src, "error-path").into_iter().map(|(_, k)| k).collect();
+        assert_eq!(keys, ["variant:Empty", "variant:Range", "message:invalid level:", "message:config missing"]);
+    }
+
+    #[test]
+    fn test_terms_read_assert_values_and_identifiers_inside_macros() {
+        let src = "fn prod() { assert_eq!(1, 12345); let _ = \"production text\"; }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(f(\"a\"), Ok(\"hello world\".to_string()));\n        assert!(matches!(g(), Err(E::Empty)));\n        assert_eq!(h(), 54321);\n        let input = \"not expected\";\n    }\n}\n";
+        let t = test_terms(src, false).unwrap();
+        assert!(t.idents.contains("Empty") && t.idents.contains("matches"));
+        assert!(t.assert_strings.contains("hello world") && !t.assert_strings.contains("not expected"));
+        assert!(t.strings.contains("not expected") && !t.strings.contains("production text"));
+        assert_eq!(t.assert_numbers.iter().copied().collect::<Vec<_>>(), [54321f64.to_bits()]);
+        assert!(test_terms("fn helper() { assert_eq!(x, \"in a tests/ file\"); }", true).unwrap().assert_strings.contains("in a tests/ file"));
     }
 
     #[test]

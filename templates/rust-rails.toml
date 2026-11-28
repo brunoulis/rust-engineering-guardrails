@@ -34,6 +34,16 @@ unsafe_policy = 'Require reviewed invariants at every unsafe boundary'
 allocation_budget = 'No allocation in the simulation tick; verify by measurement'
 determinism = 'Replay the same input log and compare state digests'
 
+# `rust-guardrails gate` rules. Uncomment what the project agreed on.
+# write_scope: files a change may touch (checked against Git; the gate's own files and
+#   rust/RULES.md are exempt). pure: modules that must carry #![forbid(unsafe_code)].
+# fixtures: protected expected data (default: *.snap, */snapshots/*, */fixtures/*,
+#   */golden/*, */testdata/*, */cases.jsonl); [] disables the check.
+[gate]
+# write_scope = ['src/**', 'tests/**']
+# pure = ['src/domain/**']
+# fixtures = ['tests/golden/*', '*.snap']
+
 # Exceptions apply to report gates and remain visible in reports. They match an
 # exact rule and root-relative file, through the expiry date inclusive (UTC).
 # Expired exceptions and severity escalations fail normally. Blockers cannot be
