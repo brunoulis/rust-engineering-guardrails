@@ -433,33 +433,54 @@ fn test(project: &Project, extra: &[String], repeat: usize) -> Result<Tested, St
 
 const EXTENSION_SKIP: &str = "extension module: cargo test cannot link it here; ";
 
-/// Linker output that names Python or Node symbols: the extension module expects its host
-/// to provide them, so a test binary built from it may not link.
+/// A symbol the Python or Node host provides: `Py` then an uppercase letter or `_`, or `napi_`;
+/// with `__imp_` (Windows) or one leading `_` (macOS) in front.
+fn host_symbol(s: &str) -> bool {
+    let s = s.strip_prefix("__imp_").unwrap_or(s);
+    let s = s.strip_prefix('_').unwrap_or(s);
+    s.strip_prefix("Py").and_then(|r| r.chars().next()).is_some_and(|c| c.is_ascii_uppercase() || c == '_') || s.starts_with("napi_")
+}
+
+/// Whether stderr carries compiler errors besides the linker's own lines.
+fn has_compiler_error(stderr: &str) -> bool {
+    stderr.lines().map(str::trim_start).any(|l| {
+        l.starts_with("error[")
+            || l.strip_prefix("error:").is_some_and(|r| {
+                let r = r.trim_start();
+                !(r.starts_with("linking with") || r.starts_with("could not compile") || r.starts_with("test failed") || r.starts_with("process didn't exit"))
+            })
+    })
+}
+
+/// Linker output where every unresolved symbol is one the Python or Node host provides, and
+/// nothing else went wrong: the extension module expects its host, so a test binary built
+/// from it may not link. A compiler error, or one unresolved symbol of the crate's own or of
+/// a C library, keeps the failure.
 fn extension_link_failure(stderr: &str) -> bool {
     const MARKERS: [&str; 3] = ["undefined reference to", "undefined symbol:", "unresolved external symbol"];
-    let host_symbol = |s: &str| {
-        let s = s.trim_start_matches(['`', '\'', '"', ' ']);
-        ["Py", "__imp_Py", "napi_", "__imp_napi_"].iter().any(|p| s.starts_with(p))
-    };
+    if has_compiler_error(stderr) {
+        return false;
+    }
+    let quoted = |s: &str| s.trim_matches(['`', '\'', '"', ',', ' ']).to_string();
+    let mut symbols: Vec<String> = Vec::new();
     let mut macos = false;
     for line in stderr.lines() {
-        if MARKERS.iter().any(|m| line.split_once(m).is_some_and(|(_, rest)| host_symbol(rest))) {
-            return true;
-        }
-        // MSVC's message is localized; its LNK2019 / LNK2001 codes are not.
-        if (line.contains("LNK2019") || line.contains("LNK2001")) && line.split_whitespace().any(host_symbol) {
-            return true;
-        }
-        if line.contains("Undefined symbols for architecture") {
+        if let Some(rest) = MARKERS.iter().find_map(|m| line.split_once(m).map(|(_, r)| r)) {
+            symbols.push(quoted(rest.split_whitespace().next().unwrap_or("")));
+        } else if let Some(rest) = ["LNK2019", "LNK2001"].iter().find_map(|c| line.split_once(c).map(|(_, r)| r)) {
+            // MSVC's message is localized; its codes are not. The symbol is the first token that
+            // is not a plain lowercase word; with none, the line counts as an unknown symbol.
+            let word = |t: &str| t.chars().all(|c| c.is_alphabetic() && !c.is_uppercase());
+            let first = rest.trim_start_matches(':').split_whitespace().find(|t| t.is_ascii() && !word(t));
+            symbols.push(first.map_or_else(String::new, quoted));
+        } else if line.contains("Undefined symbols for architecture") {
             macos = true;
-        } else if macos {
-            let s = line.trim_start().trim_start_matches('"');
-            if s.starts_with("_Py") || s.starts_with("_napi_") {
-                return true;
-            }
+        } else if macos && line.trim_start().starts_with('"') {
+            // `"_symbol", referenced from:` — the referencing lines that follow are not symbols.
+            symbols.push(quoted(line.trim_start().split('"').nth(1).unwrap_or("")));
         }
     }
-    false
+    !symbols.is_empty() && symbols.iter().all(|s| host_symbol(s))
 }
 
 /// The skip reason when an extension crate (`proof` names who verifies it) fails to link; any
@@ -978,6 +999,32 @@ mod tests {
         assert!(!extension_link_failure("undefined reference to `my_helper'\n"));
         assert!(!extension_link_failure("e.o : error LNK2019: unresolved external symbol my_helper referenced in function t\n"));
         assert!(!extension_link_failure("Undefined symbols for architecture arm64:\n  \"_my_helper\", referenced from:\n"));
+    }
+
+    #[test]
+    fn a_link_failure_is_a_skip_only_when_every_symbol_is_a_host_symbol() {
+        // A compiler error next to a host link error (another test target) stays a failure.
+        assert!(!extension_link_failure(&format!("error[E0425]: cannot find value `x` in this scope\n{LINUX}error: could not compile `demo`\n")));
+        assert!(!extension_link_failure(&format!("error: cannot find macro `m` in this scope\n{LINUX}")));
+        assert!(extension_link_failure(&format!("{LINUX}error: linking with `cc` failed: exit status: 1\nerror: could not compile `demo` (lib test)\n")));
+        // A host-named function that references a missing user symbol does not make it a host symbol.
+        assert!(!extension_link_failure("e.o : error LNK2019: unresolved external symbol my_helper referenced in function PyInit_demo\n"));
+        assert!(!extension_link_failure("e.o : error LNK2019: símbolo externo my_helper sin resolver al que se hace referencia en la función PyInit_demo\n"));
+        assert!(!extension_link_failure("Undefined symbols for architecture arm64:\n  \"_my_helper\", referenced from:\n      _PyInit_demo in demo.o\n"));
+        assert!(!extension_link_failure("/usr/bin/ld: x.o: in function `PyInit_demo': undefined reference to `my_helper'\n"));
+        // One host symbol and one of the crate's own, both unresolved.
+        assert!(!extension_link_failure(&format!("{LINUX}undefined reference to `my_helper'\n")));
+        assert!(!extension_link_failure("Undefined symbols for architecture arm64:\n  \"_PyErr_SetString\", referenced from:\n  \"_my_helper\", referenced from:\n"));
+        // Several host symbols are fine.
+        assert!(extension_link_failure(&format!("{LINUX}{NAPI}")));
+        // `Py` alone does not make a host symbol.
+        for s in ["PyramidArea", "Python_init", "Pyx_helper", "_PyramidArea", "pyfoo", "napi", "Py"] {
+            assert!(!host_symbol(s), "{s}");
+        }
+        for s in ["PyLong_FromLong", "__imp_PyUnicode_FromStringAndSize", "_PyErr_SetString", "napi_create_string_utf8", "Py_DecRef"] {
+            assert!(host_symbol(s), "{s}");
+        }
+        assert!(!extension_link_failure("undefined reference to `PyramidArea'\n"));
     }
 
     #[test]
