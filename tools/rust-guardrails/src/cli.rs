@@ -56,8 +56,10 @@ BENCHMARKS (report, bench-compare):
   --max-regression PCT  a regression above this is a blocker (exit 1 in bench-compare)
 
 GATE (exit 0 only when every check passes; one line per check, a fix: line per failure):
-  checks: fmt, clippy (-D warnings), test, test-count (tests/asserts not below the last
-          passing gate, #[ignore] not above it), unfinished (todo!/unimplemented!),
+  checks: fmt, clippy (-D warnings), test, test-count (tests, asserts and strong asserts
+          not below the last passing gate, #[ignore] not above it; strong: assert_eq!/assert_ne!
+          not against a bool and specific matches!; more weak asserts are only reported, other
+          assert! forms are not rated), unfinished (todo!/unimplemented!),
           panic-in-result-fn (unwrap/expect/panic! in a fn returning Result, unless the line
           or the comment above carries `// INFALLIBLE: <why>`; `.join().unwrap()` is exempt), unsafe-docs (`// SAFETY:`),
           fixtures (snapshots/fixtures/cases.jsonl unchanged since the last passing gate),
@@ -71,7 +73,8 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
   --pure GLOB           module that must forbid unsafe code (repeatable; config gate.pure)
   --write-scope GLOB    files a change may touch (repeatable; config gate.write_scope)
   --original GLOB       original's files (repeatable; config gate.original); with --port, a change
-                        to them needs a change under --port or a Port-Sync-Exempt commit trailer
+                        to them needs a change under --port or a Port-Sync-Exempt commit trailer;
+                        setting only one of the two fails port-sync
   --port GLOB           port's files (repeatable; config gate.port)
   --base REF            revision the write scope and port sync compare with (default HEAD)
   --cargo-arg ARG       extra argument for cargo clippy and cargo test (repeatable, e.g. --all-features)

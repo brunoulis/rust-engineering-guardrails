@@ -26,7 +26,9 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 
 **The extension-module test classifier turned real failures into skips.** It took any host-looking token as the missing symbol (the referencing `PyInit_` function, macOS "referenced from" lines, translated MSVC messages) and skipped when any, not every, unresolved symbol was a host symbol. A failure becomes a skip only when every unresolved symbol, read from the symbol position, is a host symbol; keep mixed compile-plus-link and translated-linker counterexamples.
 
-**rust-anything's enabled marker was matched file-wide,** so every function sharing a file with an enabled unit counted as enabled. Tie another tool's markers to the unit they name.
+**rust-anything's enabled marker was matched file-wide,** so every function sharing a file with an enabled unit counted as enabled. Tie another tool's markers to the unit they name, and inside that unit's block to the names it swaps: a partial enable swaps only some exports.
+
+**A test looked for a check by its id anywhere in the output,** and a note line mentioning the id (or a temp path containing it) satisfied or broke it. Match the check line itself (`<status>  <id>`).
 
 **Reading another tool's state without its own rules made every enabled port look stale.** fast-anything's staleness check ignores its own blocks inside an enabled function, so a plain text search flagged them all. Mirror the tool's normalization and name the source function it mirrors.
 

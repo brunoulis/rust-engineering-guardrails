@@ -64,7 +64,7 @@ fn fingerprint(v: &Value) -> String {
 }
 
 /// Compares every recorded case with the Rust result. With `redact`, every value in a problem
-/// is shown as its fingerprint; calls, paths, and kinds stay visible.
+/// is shown as its fingerprint; function names, paths (object keys too) and kinds stay visible.
 fn compare(
     cases: &str,
     known_diffs: &str,

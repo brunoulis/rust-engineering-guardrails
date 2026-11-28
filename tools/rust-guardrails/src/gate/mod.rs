@@ -1,9 +1,11 @@
 //! `gate`: the executable definition of "done" for a change. Each check prints one
-//! line; a failing check adds its first details and a `fix:` line. The checks enforce
-//! what the skill otherwise asks for in prose: formatted code, Clippy clean with
-//! `-D warnings`, passing tests, no fewer tests/asserts than the last passing gate, no
+//! line; a failing check adds its first details and a `fix:` line, and a passing check
+//! shows details it carries (what it left to another tool). The checks enforce what the
+//! skill otherwise asks for in prose: formatted code, Clippy clean with `-D warnings`,
+//! passing tests, no fewer tests, asserts or strong asserts than the last passing gate, no
 //! `todo!`/`unimplemented!`, no unjustified panics in `Result` functions and no
-//! undocumented `unsafe`.
+//! undocumented `unsafe`; `integrity` adds the checks against gate shortcuts and `tools`
+//! those for repositories shared with rust-anything and fast-anything.
 //!
 //! `fmt`, `clippy` and `test` BUILD and RUN the project. The gate writes only inside
 //! `ROOT/.rust-guardrails/`: the test-count baseline after a passing gate, and a local
