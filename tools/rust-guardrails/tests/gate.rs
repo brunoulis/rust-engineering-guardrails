@@ -445,3 +445,19 @@ fn changes_outside_the_write_scope_fail_and_the_committed_baseline_counts() {
     let out = stdout(&p.gate(&[]));
     assert!(out.contains("FAIL  test-count         1 tests, 1 asserts, 0 ignored; last passing gate had 2 tests, 3 asserts"), "{out}");
 }
+
+/// Builds and runs the target's tests three times; run with `cargo test -- --ignored`.
+#[test]
+#[ignore = "builds and runs a temporary crate"]
+fn repeat_catches_a_flaky_test() {
+    let p = Project::new("repeat-flaky");
+    p.write(
+        "src/lib.rs",
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn flaky() {\n        let path = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/runs\");\n        let n: u32 = std::fs::read_to_string(path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0) + 1;\n        std::fs::write(path, n.to_string()).unwrap();\n        assert!(n % 2 == 0, \"odd run {n}\");\n    }\n}\n",
+    );
+    let lock = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())).args(["generate-lockfile", "--offline"]).current_dir(&p.0).output().unwrap();
+    assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
+    let out = stdout(&run(&["gate", p.path(), "--repeat", "3", "--skip", "fmt,clippy"]));
+    assert!(out.contains("FAIL  test"), "{out}");
+    assert!(out.contains("flaky — failed 2 of 3 runs (intermittent)"), "{out}");
+}

@@ -46,7 +46,7 @@ Useful optional tools (do not assume installed): `cargo nextest`, `cargo llvm-co
 
 - Ownership: mutation affects the original state (not a throwaway clone), no hidden invalid temporary state.
 - Hot path: representative data sizes and baseline end-to-end throughput, not only unit microbenchmarks.
-- Concurrency: bounded workers and queues, cancellations, lock order and shutdown; inspect observable event order.
+- Concurrency: bounded workers and queues, cancellations, lock order and shutdown; inspect observable event order. For a flaky or concurrency failure, "fixed" means `rust-guardrails gate --repeat N` passes N clean runs; a regression reopens the same issue.
 - Port: golden fixtures and differential verification; check architecture and endian where relevant.
 - FFI/unsafe: every unsafe block has `SAFETY` reasoning; dedicated review and appropriate sanitizer/Miri/fuzz checks.
 - API: error mapping, public signatures, compatibility, and any schema/protocol changes.

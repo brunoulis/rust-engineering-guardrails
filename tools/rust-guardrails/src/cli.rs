@@ -64,6 +64,8 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
           recorded-literals (3+ returned literals equal to values the tests expect, or code
           reading the recording), error-tests (new Err paths no test names), and when
           configured pure-modules (#![forbid(unsafe_code)]) and write-scope (changed files)
+  --repeat N            run cargo test N times; a test failing in only some runs is reported as
+                        intermittent (default 1)
   --skip LIST           omit checks: fmt,clippy,test (reported as skip, never as pass)
   --accept-fixture PATH protected file whose change the user approved (repeatable)
   --pure GLOB           module that must forbid unsafe code (repeatable; config gate.pure)
@@ -139,6 +141,8 @@ pub struct Opts {
     pub max_regression: Option<f64>,
     pub verbose: bool,
     pub skip: Vec<String>,
+    /// gate: how many times `cargo test` runs (intermittent failures).
+    pub repeat: usize,
     pub cargo_args: Vec<String>,
     pub gate_baseline: Option<PathBuf>,
     pub add_rules: Vec<String>,
@@ -196,6 +200,7 @@ impl Opts {
             max_regression: None,
             verbose: false,
             skip: vec![],
+            repeat: 1,
             cargo_args: vec![],
             gate_baseline: None,
             add_rules: vec![],
@@ -290,6 +295,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--base" => o.base = Some(next(&mut args, &a)?),
             "--accept-fixture" => o.accept_fixtures.push(next(&mut args, &a)?.replace('\\', "/")),
             "--gate-baseline" => o.gate_baseline = Some(PathBuf::from(next(&mut args, &a)?)),
+            "--repeat" => {
+                let v = next(&mut args, &a)?;
+                o.repeat = v.parse::<usize>().ok().filter(|n| *n >= 1).ok_or("--repeat needs a positive number")?;
+            }
             "--skip" => {
                 for s in next(&mut args, &a)?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     if !crate::gate::SKIPPABLE.contains(&s) {
@@ -351,9 +360,10 @@ fn validate(o: &Opts) -> Result<(), String> {
         || !o.write_scope.is_empty()
         || !o.pure.is_empty()
         || o.base.is_some()
+        || o.repeat != 1
         || !o.accept_fixtures.is_empty();
     if o.cmd != Cmd::Gate && gate_only {
-        return Err("--skip, --cargo-arg, --gate-baseline, --write-scope, --pure, --base and --accept-fixture are only supported by gate".into());
+        return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --write-scope, --pure, --base and --accept-fixture are only supported by gate".into());
     }
     if o.max_file_lines == 0 || o.max_fn_lines == 0 {
         return Err("--max-file-lines and --max-fn-lines must be positive".into());
@@ -407,6 +417,15 @@ mod tests {
         assert!(p("report . --with magic").is_err());
         assert!(p("report a b").is_err());
         assert!(p("frobnicate").is_err());
+    }
+
+    #[test]
+    fn repeat_needs_a_positive_number_and_gate() {
+        assert_eq!(p("gate . --repeat 3").unwrap().repeat, 3);
+        assert_eq!(p("gate .").unwrap().repeat, 1);
+        assert_eq!(p("gate . --repeat 0").unwrap_err(), "--repeat needs a positive number");
+        assert_eq!(p("gate . --repeat x").unwrap_err(), "--repeat needs a positive number");
+        assert!(p("audit . --repeat 2").is_err());
     }
 
     #[test]

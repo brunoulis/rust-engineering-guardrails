@@ -50,9 +50,10 @@ The report always says **what was checked and what was skipped**. It contains a 
 ```bash
 rust-guardrails gate .                       # all checks
 rust-guardrails gate . --skip test --format json
+rust-guardrails gate . --repeat 5            # flaky or concurrency fix: 5 clean test runs
 ```
 
-`gate` turns the rules the guide states in prose into checks. It prints one line per check; a failing check adds its first locations (`--limit N`) and a `fix:` line with the command or change to make. Exit 0 only when no check fails; a skipped check is reported as `skip`, never as `pass`.
+`gate` turns the rules the guide states in prose into checks. It prints one line per check; a failing check adds its first locations (`--limit N`) and a `fix:` line with the command or change to make. Exit 0 only when no check fails; a skipped check is reported as `skip`, never as `pass`. `--repeat N` runs `cargo test` N times and reports a test that fails in only some runs as `failed k of N runs (intermittent)`; a build failure stops the repeats.
 
 | Check | Fails when |
 | --- | --- |

@@ -274,7 +274,7 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
         let (outcome, fix) = match id {
             "fmt" => (fmt(&o.root, project), format!("cargo fmt{manifest} --all")),
             "clippy" => (clippy(project, &o.cargo_args, prefix), format!("cargo clippy{manifest} --workspace --all-targets{extra} -- -D warnings")),
-            _ => (test(project, &o.cargo_args), format!("cargo test{manifest} --workspace{extra}")),
+            _ => (test(project, &o.cargo_args, o.repeat), format!("cargo test{manifest} --workspace{extra}")),
         };
         match outcome {
             Ok(summary) => summaries.push(summary),
@@ -299,7 +299,8 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
 }
 
 /// `Ok(summary)` or `Err((summary, details, optional hint before the fix command))`.
-type Outcome = Result<String, (String, Vec<String>, Option<String>)>;
+type Outcome = Result<String, Stop>;
+type Stop = (String, Vec<String>, Option<String>);
 
 fn command(project: &Project, args: &[&str], extra: &[String], tail: &[&str]) -> Result<(bool, String, String), String> {
     let mut c: Command = cargo(&project.root);
@@ -370,7 +371,44 @@ fn lock_hint(project: &Project) -> String {
     }
 }
 
-fn test(project: &Project, extra: &[String]) -> Outcome {
+fn test(project: &Project, extra: &[String], repeat: usize) -> Outcome {
+    let runs = repeat.max(1);
+    let mut failures: Vec<Vec<String>> = Vec::new();
+    let (mut passed, mut failed) = (0, 0);
+    for i in 0..runs {
+        // A build failure (or zero tests) stops the repeats and is reported as a single run would.
+        let (p, f, names) = test_run(project, extra)?;
+        if i == 0 || f > 0 {
+            (passed, failed) = (p, f);
+        }
+        failures.push(names);
+    }
+    if failures.iter().all(Vec::is_empty) {
+        return Ok(if runs > 1 { format!("{passed} passed in each of {runs} runs") } else { format!("{passed} passed") });
+    }
+    if runs == 1 {
+        return Err((format!("{failed} failed, {passed} passed"), failures.remove(0), None));
+    }
+    let lines = repeated(&failures, runs);
+    Err((format!("{} test(s) failed across {runs} runs", lines.len()), lines, None))
+}
+
+/// One line per failing test name across `n` runs, sorted by name; the first panic text is kept.
+fn repeated(runs: &[Vec<String>], n: usize) -> Vec<String> {
+    const PANIC: &str = " — panicked at ";
+    let mut by_name: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for entry in runs.iter().flatten() {
+        let (name, panic) = entry.find(PANIC).map_or((entry.as_str(), ""), |i| entry.split_at(i));
+        by_name.entry(name).or_insert((0, panic)).0 += 1;
+    }
+    by_name
+        .into_iter()
+        .map(|(name, (k, panic))| if k < n { format!("{name} — failed {k} of {n} runs (intermittent){panic}") } else { format!("{name} — failed {n} of {n} runs{panic}") })
+        .collect()
+}
+
+/// One `cargo test` run: `(passed, failed, failing tests)`, or the outcome that stops the gate.
+fn test_run(project: &Project, extra: &[String]) -> Result<(usize, usize, Vec<String>), Stop> {
     let (ok, stdout, stderr) = command(project, &["test", "--locked", "--workspace", "--no-fail-fast"], extra, &[]).map_err(|e| (e, vec![], None))?;
     let (passed, failed) = stdout.lines().filter_map(|l| l.strip_prefix("test result: ")).fold((0usize, 0usize), |(p, f), l| {
         let n = |key: &str| l.split(';').find_map(|part| part.trim().strip_suffix(key)?.trim().rsplit(' ').next()?.parse::<usize>().ok()).unwrap_or(0);
@@ -385,7 +423,7 @@ fn test(project: &Project, extra: &[String]) -> Outcome {
             };
             return Err(("0 tests ran".into(), vec![], Some(hint.into())));
         }
-        return Ok(format!("{passed} passed"));
+        return Ok((passed, 0, vec![]));
     }
     let failures = failed_tests(&stdout);
     if failures.is_empty() {
@@ -403,7 +441,7 @@ fn test(project: &Project, extra: &[String]) -> Outcome {
         }
         return Err(("build or test harness failed".into(), errors, stderr.contains("lock file").then(|| lock_hint(project))));
     }
-    Err((format!("{failed} failed, {passed} passed"), failures, None))
+    Ok((passed, failed, failures))
 }
 
 /// `name — panicked at file:line: message` for each failed test, from libtest output.
@@ -806,6 +844,16 @@ impl Baseline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeat_reports_intermittent_and_constant_failures() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let runs = [v(&["a"]), v(&[]), v(&["a", "b"])];
+        assert_eq!(repeated(&runs, 3), ["a — failed 2 of 3 runs (intermittent)", "b — failed 1 of 3 runs (intermittent)"]);
+        assert_eq!(repeated(&[v(&["c"]), v(&["c"])], 2), ["c — failed 2 of 2 runs"]);
+        let runs = [v(&["a — panicked at x.rs:1:1 boom"]), v(&[])];
+        assert_eq!(repeated(&runs, 2), ["a — failed 1 of 2 runs (intermittent) — panicked at x.rs:1:1 boom"]);
+    }
 
     #[test]
     fn failed_tests_carry_their_panic_location() {
