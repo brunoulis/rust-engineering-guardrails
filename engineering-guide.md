@@ -36,26 +36,7 @@ Read [implementation quality](references/implementation-quality.md) when impleme
 1. Select the task mode: [audit](modes/audit.md) (inspect and report), [implement](modes/implement.md) (requested behavior), [refactor](modes/refactor.md) (scoped behavior-preserving improvement), or [deep-refactor](modes/deep-refactor.md) (justified architectural migration). Read the selected mode; modes describe authorized work, not CLI subcommands.
 2. Select the domain [profile](profiles/README.md): **service**, **engine**, **library**, **ffi** or **prototype**. Profiles set emphasis independently of task mode. Inspect `Cargo.toml`, crate boundaries, dependencies/features, toolchain, tests, project rules and `.rust-rails.toml` when present; use [project profile policy](policies/project-profile.md). Don't assume a three-crate workspace, ECS, zero allocation, or `no_std` is appropriate.
    Establish the actual [source scope](policies/source-scope.md) before interpreting counts: the auditor uses Git selection when available, includes maintained untracked sources, and reports filesystem fallback. Without a root manifest it discovers nested Cargo projects from the same source inventory; keep independent crates independent. Use `--include-ignored` only when that broader scope is intended.
-3. Read the *one* reference needed for the current task; load more only when evidence warrants it:
-   - `references/refactoring.md`: **intelligent quality triage and scoped incremental refactoring** (read when improving existing code).
-   - `references/architecture.md`: ownership, borrow checker, data model, arenas/newtypes/traits.
-   - `references/crate-boundaries.md`: **adaptive crate decision**; compare one crate/modules, lib+bin, workspace, and independently versioned crates with actual evidence.
-   - `references/type-safety.md`: newtypes, typestate, validated values, generational keys, deterministic arithmetic and error contracts.
-   - `references/performance.md`: hot loops, allocations, profiling, benchmarks, compilation.
-   - `references/concurrency.md`: channels, Arc/Mutex, Tokio, backpressure, Sans-IO.
-   - `references/async-reliability.md`: cancellation safety, bounded queues/workers, overload, graceful shutdown.
-   - `references/parity.md`: determinism, migrations, differential and property tests.
-   - `references/verification.md`: Clippy, tests, CI, lint strategy, release gates.
-   - `references/verification-intelligence.md`: choose Miri, Loom, properties, mutation testing or sanitizers from actual risk and prerequisites.
-   - `policies/security-supply-chain.md`: dependency advisories, audit/deny/vet, secrets, untrusted inputs and resource limits.
-   - `references/ffi.md`: cross-language ownership, ABI/layout, unwind, callbacks and allocator contracts.
-   - `policies/continuous-refactoring.md`: new debt, changed contracts, baselines and dated exceptions.
-   - `policies/evidence-assessment.md`: optional multidimensional assessment; unknown remains unknown.
-   - `references/native-layout.md`: native windows, overlays and Rust-rendered UI; read when options, fonts or small bounds can cause overlap, clipping or automatic resizing.
-   - `references/anti-patterns.md`: short bad/good code examples and exceptions.
-   - `references/agent-workflow.md`: planning, independent reviews, reporting.
-   - `references/sources.md`: origin of ideas and primary technical documentation.
-   - `references/source-cases.md`: pinned Mini-Redis and ripgrep mechanisms, conditions for retaining them, and linked behavior tests; read before replacing working locks, clones, admission limits or scoped borrows.
+3. Read the *one* reference the task needs, from the [index in SKILL.md](SKILL.md#references); load more only when evidence warrants it.
 4. For nontrivial tasks, establish a *before* baseline or state explicitly why no baseline is possible. Identify invariants and user-visible behavior before editing.
 
 ## 1. Non-negotiable engineering behavior
@@ -87,18 +68,9 @@ Inspect manifest/lockfile changes, keep unrelated dependencies unchanged, and ru
 
 **Inspect → Design → Implement → Verify → Review**. Scale the depth to risk; audit stops at findings and recommendations. When refactoring, use the six-phase quality process and autonomous scope limits in `references/refactoring.md`.
 
-**A. Investigate**: inspect existing code and test coverage; locate allocations/locks/ownership conflicts; identify which code is truly hot. Apply **Version-aware crate and toolchain work** before crate usage, cleanup or upgrades. Optionally run the read-only auditor; one `report` covers architecture, ownership, concurrency, safety, quality and potential performance, plus a prioritized refactoring plan with verification steps:
+**A. Investigate**: inspect existing code and test coverage; locate allocations/locks/ownership conflicts; identify which code is truly hot. Apply **Version-aware crate and toolchain work** before crate usage, cleanup or upgrades. Optionally run the read-only auditor: `rust-guardrails report . --format agent` lists what each analyzer checked or skipped and the findings grouped by rule and file. The [README](README.md) documents its layers (`--with clippy` and `--with llvm-lines` build the project: trusted code only), debt baselines, benchmark comparison and `gate`.
 
-```bash
-cargo run --quiet --release --manifest-path path/to/rust-engineering-guardrails/tools/rust-guardrails/Cargo.toml -- report . --profile service --format markdown
-cargo run --quiet --release --manifest-path path/to/rust-engineering-guardrails/tools/rust-guardrails/Cargo.toml -- report . --profile engine --hot 'crates/sim/**' --with clippy --format json
-```
-
-Layers are opt-in by cost. The default runs the `syn` AST scan and `cargo metadata --frozen`, both read-only. `--with clippy` adds type-aware lints and `--with llvm-lines` adds monomorphization hotspots; **both build the project, so use them on trusted code only.** `--criterion DIR --baseline A --candidate B` (or `--hyperfine A.json B.json`) validates an optimization: it reports *improved/regressed* only when confidence intervals separate beyond the noise threshold. `bench-compare` runs that comparison alone. `explain RULE` prints a rule's playbook. `audit`/`triage` keep the legacy (pre-1.0) output.
-
-For continuous debt, `report . --write-baseline rust-baseline.json` records the complete finding set; `report . --baseline rust-baseline.json --fail-on high --format sarif` gates new or escalated findings. With Criterion, `--baseline` retains its benchmark-name meaning; use `--debt-baseline FILE` to compare debt too. Review a baseline before accepting it; never regenerate it automatically to pass CI. See [continuous refactoring](policies/continuous-refactoring.md) for fingerprint limits and exception review. `--audit-json FILE` imports saved cargo-audit evidence; it does not execute a security scan or establish current lockfile identity. Verification recommendations in reports are **not_run**, never results.
-
-The report states each finding's confidence (`heuristic` < `syntactic` < `compiler`/`measured`) and which analyzers were skipped. The AST engine has **no type information**: a finding is an investigation lead, never proof of an allocation, vulnerability or bad architecture. Adjacent unsafe comment evidence stays **unverified**: unlabeled prose or a marker without an argument receives a review signal; a literal `SAFETY:` label never proves soundness. Before acting on a plan item, read the code at its location and pick an option (keep / minimal / structural). Record one disposition with evidence: fixed and verified, legitimate use retained, or investigation deferred with the unresolved question. Valid code need not change or acquire repeated comments to silence a signal. The tool never edits code.
+A finding is an investigation lead, never proof: the AST engine has no type information, and a `SAFETY:` label never proves soundness. Before acting on one, read the code at its location and pick keep / minimal / structural. Record one disposition with evidence: fixed and verified, legitimate use retained, or investigation deferred with the unresolved question. Valid code need not change or acquire comments to silence a signal. Report recommendations are **not_run**, never results, and a debt baseline is reviewed before it is accepted, never regenerated to pass CI ([continuous refactoring](policies/continuous-refactoring.md)).
 
 **B. Design**: for substantive changes, compare at least two options, including a minimal correction. For existing debt, compare keep-as-is / minimal fix / structural alternative using evidence; do not perform an opportunistic repo-wide rewrite. State trade-offs in readability, ownership, allocations, latency, compile time, API and invariants. Don't cargo-cult the Reddit case study. **If proposing additional crates**, analyze all four layout options via `references/crate-boundaries.md`, record `templates/crate-decision.md`, and default to the least complex design that meets observed needs. Never silently add crates during an unrelated refactor.
 
@@ -110,7 +82,7 @@ The report states each finding's confidence (`heuristic` < `syntactic` < `compil
 
 ## 3. Severity and decision policy
 
-Missing unsafe explanations and `# Safety` sections are **medium documentation review**, including corroborating Clippy warnings. Establish defect severity from the actual operation and callers; a missing comment does not establish unsoundness. Compiler errors and failed requested analyzers retain their gates; corroboration preserves independent blocker diagnostics.
+Establish defect severity from the actual operation and its callers. A missing `SAFETY:` comment or `# Safety` section is medium documentation review, not proof of unsoundness. How the auditor itself classifies findings is in the [README](README.md#auditor-severity).
 
 - **BLOCKER**: failing correctness tests, unsafe soundness risk, violated deterministic/ABI contract, known deadlock, lost state, or proven unacceptable regression.
 - **HIGH**: unbounded resource growth, verified harmful hot-path allocations, panic-sensitive temporary invalid state, concurrency oversubscription, unreviewed FFI.
@@ -123,15 +95,10 @@ Never escalate `clone`, `Arc`, `mem::take`, raw line count, or a single `impl` c
 
 ## 4. Required handoff format
 
-Use the [standard deliverable](references/agent-workflow.md#standard-deliverable) and, for refactors, [decision record](templates/refactor-plan.md). These are documentary fields, not changes to auditor CLI/JSON/SARIF output. For a small local correction, keep the explanation, actual validation and uncertainty compact; state why state/consumer/distribution dimensions are **N/A**. Use **PASS**, **FAIL**, **UNVERIFIED**, or **N/A** with reasons per check; performance without measurement remains **UNMEASURED**.
+By default hand off in the [five lines of the standard deliverable](references/agent-workflow.md#standard-deliverable): scope, change, checks, performance, risks. Use **PASS**, **FAIL**, **UNVERIFIED** or **N/A** with a reason per check; performance without measurement is **UNMEASURED**; never claim a check that did not run. An unchanged signature does not establish unchanged semantics, encoding or generated bindings.
 
-1. **Intent and scope** (for existing-code refactors: audit/refactor/deep-refactor, quality dimension and inspected evidence); base/candidate/diff identity, file-level change surface, **behavior/invariants** retained or changed, with tests and affected consumers. An unchanged signature does not establish unchanged semantics, encoding or generated bindings.
-2. **Architectural decision** (option chosen, alternative rejected, trade-offs). If crate boundaries are relevant: report **KEEP / LIB-BIN / WORKSPACE / INDEPENDENT / DEFER**, rationale and ADR.
-3. **Hot-path and concurrency audit** (evidence, or `NOT MEASURED`).
-4. **Validation** (actual commands, pass/fail; don't claim unrun checks).
-5. **Measured results** (baseline ↔ after, same representative workload, or `UNMEASURED`).
-6. **Residual risks**, rollback and independent-review findings: introduced / pre-existing / unknown attribution, trigger/consequence, evidence and disposition. A reviewer's severity label or repeated reviews do not establish a defect or close verification gaps; keep unrelated debt separate without dismissing it.
+For **deep-refactor**, and for changes to public API, serialization, unsafe/FFI, concurrency or a release, use the [full record](references/agent-workflow.md#full-record) and the [decision record](templates/refactor-plan.md): file-level change surface, the option chosen and the alternative rejected (crate boundaries: **KEEP / LIB-BIN / WORKSPACE / INDEPENDENT / DEFER** with ADR), hot-path and concurrency evidence, and review findings with introduced / pre-existing / unknown attribution. A reviewer's severity label or repeated reviews do not establish a defect or close verification gaps.
 
-## 5. Additional reading, only when relevant
+## 5. Templates and examples
 
-For a quality-driven refactor read `references/refactoring.md`, use `rust-guardrails report` for read-only inspection, and record `templates/refactor-plan.md` (the report's plan items map onto its findings, options and slices). For a crate/workspace proposal read `references/crate-boundaries.md` and fill `templates/crate-decision.md` before adding packages. The report's metadata section (members, internal edges, cycles, duplicate versions, transitive counts) and the raw `topology` JSON are inputs to that decision; they never decide architecture. For types, state transitions and deterministic values read `references/type-safety.md`; for cancellation and queue budgets read `references/async-reliability.md`. For a concrete bad/good rewrite read `references/anti-patterns.md`. For a borrow checker failure read `references/architecture.md`; for `Arc`, Tokio, channels or thread-pools read `references/concurrency.md`; for porting JS/TS/C++ to Rust read `references/parity.md` before changing order or data representations; for benchmark claims read `references/performance.md` and `references/verification.md`. Example ownership split: `examples/split_state.rs`. Check templates only if the user asks to add repository-wide rules or CI.
+The references are indexed in [SKILL.md](SKILL.md#references). A quality-driven refactor records `templates/refactor-plan.md`; the report's plan items map onto its findings, options and slices. A crate or workspace proposal fills `templates/crate-decision.md` before any package is added; the report's metadata section and the raw `topology` JSON are inputs to that decision and never decide architecture. Example ownership split: `examples/split_state.rs`; differential test with known differences: `examples/differential-parity/`. Check the other templates only if the user asks to add repository-wide rules or CI.

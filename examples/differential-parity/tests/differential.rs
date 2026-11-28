@@ -191,7 +191,12 @@ fn rust_matches_the_original_except_known_diffs() {
     let known = include_str!("../known-diffs.jsonl");
     match compare(cases, known, call) {
         Ok(n) => assert_eq!(n, cases.lines().filter(|l| !l.trim().is_empty()).count()),
-        Err(problems) => panic!("{} difference(s):\n{}", problems.len(), problems.join("\n")),
+        Err(problems) => panic!(
+            "{} difference(s), largest group first:\n{}\nFix one group and rerun: a fix can reveal \
+             differences the first one hid, so fewer matches after a fix is not by itself a regression.",
+            problems.len(),
+            problems.join("\n")
+        ),
     }
 }
 

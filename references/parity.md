@@ -18,6 +18,10 @@ The differential test passes that case only with exactly `actual`. It fails once
 
 **Record the traps.** These inputs break ports of text and numeric code more than any other: Turkish `İ`/`ı`, the Kelvin sign (`K`, which lowercases to ASCII `k`), zero-width joiners and spaces, non-ASCII whitespace (no-break, ideographic) and digits (Arabic-Indic, full-width), `-0`, `NaN`, infinities, values just past an integer type's range, empty input, and lone surrogates where the source language has UTF-16 strings. Record what the original does with each before porting, add them to `cases.jsonl`, and pin the port's answer in a characterization test. [examples/differential-parity/tests/traps.rs](../examples/differential-parity/tests/traps.rs) shows the table and two proptest properties (no panic on any input, a structural law) to copy.
 
+**Test at the public boundary.** Before a port or a large refactor, prefer tests that drive the system from outside (the CLI, the HTTP API, the crate's public functions) over tests coupled to internals. The same black-box suite then runs unchanged against the old and the new version, and does not have to be rewritten with the code.
+
+**Compare without repeating effects.** A differential or shadow run must not write data, charge, send or call real services twice. Run the effect once in the reference path, and feed the new path recorded inputs and responses or fakes. A new path that performs effects is a second production system, not a comparison.
+
 ## Porting from TypeScript, Java, C++ or existing Rust
 
 Do **not** translate the original inheritance/object graph literally into one mutable Rust God object. First extract behavioral contracts, state transitions, data dependencies, error behavior and observable ordering. Preserve behavior while designing Rust ownership intentionally.

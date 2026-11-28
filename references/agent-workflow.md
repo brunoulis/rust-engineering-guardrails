@@ -17,6 +17,8 @@ Before accepting "clean up Rust" or "make it professional," use `references/refa
 - **Auditor**: separate context/agent from implementer; actively seek counterexamples and hidden state, allocations, concurrency and nondeterminism.
 - **Performance reviewer**: verify workload and numbers rather than repeating claimed speedups. Can be combined with auditor on small tasks.
 
+When many failures need fixing, split the work by **kind of failure** (one distinct difference or error class per agent), not by file: one cause usually spans files, and two agents on the same cause collide. Before opening a new fix, check `rust/RULES.md` and the known bugs, so a repeat of a known failure goes to the fix that already exists.
+
 Using multiple agents is not a requirement; it costs tokens and coordination overhead. A fresh skeptical second pass is the key independence requirement for high-risk changes.
 
 ## Trigger / refresh sequence
@@ -53,7 +55,21 @@ A Reddit commenter described many duplicate workspaces and large disk-write volu
 
 ## Standard deliverable
 
-Scale to risk: a small local comment change can use a short explanation, actual diff validation, remaining uncertainty and justified N/A for state, external consumer and release. Applicable dimensions use the following slots; they do not change auditor output formats. Reuse linked evidence rather than repeating it.
+Output tokens are the most expensive ones, so the default handoff is five lines:
+
+```text
+Scope:   <mode>: what changed and why; files touched
+Change:  behavior added or preserved; contracts touched, or "none"
+Checks:  each command or `gate` check: PASS | FAIL | UNVERIFIED (reason) | N/A (reason)
+Perf:    measured before -> after on <workload>, or UNMEASURED
+Risks:   open risks, unverified paths, rollback; or "none known"
+```
+
+`rust-guardrails gate` prints the check lines; quote its failing lines instead of retelling them.
+
+### Full record
+
+Use it for **deep-refactor**, and for any change that touches a public API, serialization, unsafe/FFI, concurrency or a release, or when the user asks. Fill only the applicable slots; they do not change auditor output formats. Reuse linked evidence rather than repeating it.
 
 - **Mode/scope:** intent/invariants; base/candidate revisions, dirty diff identity and compared range; observed inventory/exclusions versus inferred execution paths.
 - **Architecture decision + alternative:** include crate ADR when relevant. First solution → current revisions: added/removed state, dependencies, abstractions and lifecycle rules, motivating review findings and why retained; compare simplification/local/structural options. Name the starting proposal if no prior revision exists.

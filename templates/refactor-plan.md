@@ -9,6 +9,7 @@
 - **Explicitly out of scope:**
 - **Quality objective:** correctness / soundness / testability / maintainability / reliability / performance / API
 - **User-visible contract:**
+- **Oracle:** what defines correct here (specification / existing tests / the current implementation as reference), and the behavior it does not cover:
 
 ## Baseline and reproducibility
 

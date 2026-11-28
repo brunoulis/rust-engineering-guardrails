@@ -10,6 +10,10 @@ For each candidate operation, determine **frequency × actual cost × data size*
 - Reuse `Vec` via `clear`, `reserve`, `with_capacity`; pre-allocate scratch buffers when size limits are understood. Avoid retaining unbounded buffers or building huge pools.
 - Never treat fewer source-level clones as measured throughput improvement. Test CPU, RSS, allocator pressure, tail latency, cache misses when relevant.
 
+## Partial ports and boundary crossings
+
+Before proposing to move one piece of a system to Rust, count how many times each unit of work crosses the language boundary, and what each crossing costs (conversion, copying, locking, scheduling). Porting only a parser can make the whole system slower when every token crosses the boundary several times. Prefer moving a unit together with its callers, or batching items so one crossing carries many. Measure the end-to-end path, bridge included, before claiming a gain; see [FFI](ffi.md) for the ownership side of the same boundary.
+
 ## Buffer and thread pools
 
 A fixed-size bounded pool can reduce per-frame allocations **if** buffer sizes and concurrency are stable; maintain backpressure and handle pool exhaustion explicitly. A long-lived worker pool prevents repeated OS-thread startup. But choosing more workers than available cores can worsen contention, cache pressure and latency. Measure single-thread vs pooled vs parallel, including end-to-end pipeline throughput.
