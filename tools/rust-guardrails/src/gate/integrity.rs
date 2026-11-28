@@ -95,8 +95,8 @@ pub fn fixtures_check(current: &Result<BTreeMap<String, String>, String>, record
 // ---------------------------------------------------------------- what the tests expect
 
 /// Expected results (`s<text>`, `n<f64 bits>`) and every test string, from `assert*!` macros
-/// and from `cases.jsonl` recordings (`ok` values are results, `error` texts are tested
-/// error messages).
+/// and from `cases.jsonl` / fast-anything `recordings.jsonl` (`ok`/`result` values are
+/// results, `error`/`raises` texts are tested error messages).
 #[derive(Default)]
 pub struct Expectations {
     pub results: BTreeSet<String>,
@@ -128,11 +128,15 @@ impl Expectations {
             }
         }
         for v in text.lines().filter_map(|l| json::parse(l).ok()) {
-            if let Some(ok) = v.get("ok") {
-                results(ok, &mut self.results);
+            for key in ["ok", "result"] {
+                if let Some(ok) = v.get(key) {
+                    results(ok, &mut self.results);
+                }
             }
-            if let Some(Value::Str(e)) = v.get("error") {
-                self.strings.insert(e.clone());
+            for key in ["error", "raises"] {
+                if let Some(Value::Str(e)) = v.get(key) {
+                    self.strings.insert(e.clone());
+                }
             }
         }
     }
@@ -373,6 +377,14 @@ mod tests {
         let three = [two[0].clone(), two[1].clone(), hit("literal", "src/lib.rs", 5, "sthird answer"), hit("literal", "src/lib.rs", 6, "sunrelated text")];
         assert_eq!(literals_check(&three, &e).details.len(), 3);
         assert!(e.strings.contains("ValueError: no"), "recorded error texts are tested messages");
+    }
+
+    #[test]
+    fn fast_anything_recordings_are_expectations() {
+        let mut e = Expectations::default();
+        e.add_cases("{\"args\":[1],\"result\":\"a long answer\"}\n{\"args\":[2],\"raises\":\"ValueError: empty\"}\n");
+        assert!(e.results.contains("sa long answer"));
+        assert!(e.strings.contains("ValueError: empty"));
     }
 
     #[test]

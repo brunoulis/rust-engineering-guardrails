@@ -200,6 +200,24 @@ fn fast_anything_glue_is_left_to_it() {
 
 #[test]
 #[cfg(feature = "ast")]
+fn hardcoded_answers_to_recorded_calls_fail() {
+    let p = fast_anything_port("fa-recorded", false);
+    // fast-anything git-ignores its recordings; the gate must read them by path.
+    p.write(".gitignore", "*.jsonl\n");
+    p.write(
+        ".fast/ports/demo/src/lib.rs",
+        "pub fn answer(q: &str) -> String {\n    match q {\n        \"first question\" => \"the first answer\".into(),\n        \"second question\" => \"the second answer\".into(),\n        _ => \"the third answer\".into(),\n    }\n}\n",
+    );
+    p.write(
+        ".fast/ports/demo/recordings.jsonl",
+        "{\"args\":[\"first question\"],\"result\":\"the first answer\"}\n{\"args\":[\"second question\"],\"result\":\"the second answer\"}\n{\"args\":[\"x\"],\"result\":\"the third answer\"}\n",
+    );
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  recorded-literals  3 results the tests expect are written into the code\n      .fast/ports/demo/src/lib.rs:3 \"the first answer\""), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
 fn python_ports_are_checked() {
     let p = fast_anything_port("fa-python", false);
     let out = stdout(&p.gate(&[]));

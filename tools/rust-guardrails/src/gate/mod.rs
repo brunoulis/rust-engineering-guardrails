@@ -633,6 +633,15 @@ fn count_tests(o: &Opts, c: &ScanConfig) -> Result<(BTreeMap<String, TestCounts>
             Err(e) => errors.push(format!("{}: {e}", path.display())),
         }
     }
+    // fast-anything git-ignores `*.jsonl`, so its recordings are read by path, not from the inventory.
+    for dir in manifests.iter().filter_map(|m| m.parent()).filter(|d| scan::is_fast_anything_port(d)) {
+        let path = dir.join("recordings.jsonl");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => expected.add_cases(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => errors.push(format!("{}: {e}", path.display())),
+        }
+    }
     if errors.is_empty() {
         Ok((files, expected))
     } else {
