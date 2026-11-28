@@ -94,10 +94,11 @@ fn weakened_tests_fail_against_the_last_passing_gate() {
     assert!(recorded.contains("\"tests/it.rs\":{\"tests\":2,\"asserts\":3,\"ignored\":0,\"strong\":2,\"weak\":1}"), "a failing gate must not lower the baseline: {recorded}");
 
     // More tests pass and raise the baseline.
-    p.write("tests/it.rs", &format!("{TESTS}#[test]\nfn c() {{\n    assert_eq!(demo::parse(\"3\"), Ok(3));\n}}\n"));
+    p.write("tests/it.rs", &format!("{TESTS}#[test]\nfn c() {{\n    assert!(demo::parse(\"3\").is_ok());\n}}\n"));
     let more = p.gate(&[]);
     assert_eq!(more.status.code(), Some(0), "{}", stdout(&more));
-    assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"totals\":{\"tests\":3,\"asserts\":4,\"ignored\":0,\"strong\":3,\"weak\":1}"));
+    assert!(stdout(&more).contains("1 more weak assert(s) than at the last passing gate"), "{}", stdout(&more));
+    assert!(std::fs::read_to_string(p.baseline()).unwrap().contains("\"totals\":{\"tests\":3,\"asserts\":4,\"ignored\":0,\"strong\":2,\"weak\":2}"));
 }
 
 #[test]

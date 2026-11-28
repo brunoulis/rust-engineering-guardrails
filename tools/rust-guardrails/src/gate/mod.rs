@@ -495,21 +495,25 @@ fn test_count_check(current: Option<&Result<BTreeMap<String, TestCounts>, Vec<St
     let before = total(&previous.files);
     // Strength is compared over the files whose baseline recorded it; older baselines skip it.
     let rated = total(&previous.files.iter().filter(|(f, _)| previous.rated.contains(*f)).map(|(f, n)| (f.clone(), *n)).collect());
-    let weaker = !previous.rated.is_empty() && (now.strong < rated.strong || now.weak > rated.weak);
+    // Only a drop in strong asserts fails; more weak ones are reported (a new test may
+    // legitimately end in `assert!(r.is_ok())`).
+    let weaker = !previous.rated.is_empty() && now.strong < rated.strong;
+    let more_weak = if previous.rated.is_empty() { 0 } else { now.weak.saturating_sub(rated.weak) };
     if !weaker && now.tests >= before.tests && now.asserts >= before.asserts && now.ignored <= before.ignored {
-        return Check::pass("test-count", format!("{shown}, {strength} (baseline {}/{}/{})", before.tests, before.asserts, before.ignored));
+        let note = if more_weak > 0 { format!("; {more_weak} more weak assert(s) than at the last passing gate") } else { String::new() };
+        return Check::pass("test-count", format!("{shown}, {strength} (baseline {}/{}/{}){note}", before.tests, before.asserts, before.ignored));
     }
     let mut details = Vec::new();
     for (file, old) in &previous.files {
         let new = current.get(file).copied().unwrap_or_default();
         let mut changes = Vec::new();
-        let rated = previous.rated.contains(file);
+        let strong_dropped = previous.rated.contains(file) && new.strong < old.strong;
         for (name, o, n, worse) in [
             ("tests", old.tests, new.tests, new.tests < old.tests),
             ("asserts", old.asserts, new.asserts, new.asserts < old.asserts),
             ("ignored", old.ignored, new.ignored, new.ignored > old.ignored),
-            ("strong asserts", old.strong, new.strong, rated && new.strong < old.strong),
-            ("weak asserts", old.weak, new.weak, rated && new.weak > old.weak),
+            ("strong asserts", old.strong, new.strong, strong_dropped),
+            ("weak asserts", old.weak, new.weak, strong_dropped && new.weak > old.weak),
         ] {
             if worse {
                 changes.push(format!("{name} {o} -> {n}"));
@@ -835,6 +839,14 @@ mod tests {
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.details, ["tests/it.rs: strong asserts 2 -> 1, weak asserts 0 -> 1"]);
         assert_eq!(test_count_check(Some(&Ok(counts_with(3, 0))), Some(&before), Path::new("b.json")).status, Status::Pass);
+    }
+
+    #[test]
+    fn adding_weak_assertions_passes() {
+        let before = Baseline { files: counts_with(2, 0), rated: BTreeSet::from(["tests/it.rs".to_string()]), known_diffs: None, fixtures: None, untested_errors: None };
+        let c = test_count_check(Some(&Ok(counts_with(2, 1))), Some(&before), Path::new("b.json"));
+        assert_eq!(c.status, Status::Pass);
+        assert!(c.summary.contains("1 more weak assert(s)"), "{}", c.summary);
     }
 
     #[test]
