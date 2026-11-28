@@ -1,10 +1,10 @@
-# Rust Engineering Guardrails 1.3.1
+# Rust Engineering Guardrails 1.4.0
 
 *Correctness by construction. Guardrails prevent engineering mistakes; they do not impose architecture.*
 
 Rust engineering guidance plus **`rust-guardrails`**, a read-only Rust auditor. One command produces a report covering **architecture, ownership, concurrency, safety, quality and potential performance**, with a **prioritized, verifiable refactoring plan**. The tool proposes changes; it never edits the audited code. Works as a Claude Code, Codex or Hermes skill.
 
-Skill 1.3.1 and auditor 1.2.1 retain [audit precision](policies/source-scope.md) and classify missing unsafe documentation as medium review, rather than an automatic high defect. Test-only statements and items inside production files are excluded by default and restored with `--include-tests`. Git-aware source selection, nested Cargo discovery and explicit unverified comment evidence remain available. No additional Cargo dependencies are required.
+Skill 1.4.0 and auditor 1.3.0 work alongside rust-anything and fast-anything in one repository ([Using it with rust-anything and fast-anything](#using-it-with-rust-anything-and-fast-anything)), and the gate now rates assert strength, repeats intermittent tests and checks that ports follow their originals. They retain [audit precision](policies/source-scope.md) and classify missing unsafe documentation as medium review, rather than an automatic high defect. Test-only statements and items inside production files are excluded by default and restored with `--include-tests`. Git-aware source selection, nested Cargo discovery and explicit unverified comment evidence remain available. No additional Cargo dependencies are required.
 
 The shared philosophy, [task modes](modes/audit.md), [domain profiles](profiles/README.md), [FFI review](references/ffi.md), [security policy](policies/security-supply-chain.md), [risk-based verification](references/verification-intelligence.md), baselines, SARIF, configuration and benchmark comparison remain. Native-window guidance remains in [native-layout](references/native-layout.md).
 

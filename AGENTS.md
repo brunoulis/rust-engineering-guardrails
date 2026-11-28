@@ -51,7 +51,7 @@ Paths described as tool `src/` or `tests/` are relative to
   Rust 1.96.0. Check resolved versions/features/target before crate API changes.
   Neither this MSRV nor the example dependencies set consumer requirements.
 - Skill version in `SKILL.md`/`README.md` and auditor package version in Cargo
-  are separate (currently 1.3.1 and 1.2.1). Update each only for its own change;
+  are separate (currently 1.4.0 and 1.3.0). Update each only for its own change;
   a documentation correction does not justify an unrelated version/dependency bump.
 - Preserve native rule IDs, confidence/severity meaning, path/line attribution,
   source selection, CLI defaults, config precedence, exception expiry, baseline

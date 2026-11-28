@@ -2,7 +2,7 @@
 name: rust-engineering-guardrails
 description: Design, audit and incrementally refactor Rust with evidence-based architecture, type safety and measured performance.
 metadata:
-  version: 1.3.1
+  version: 1.4.0
   hermes:
     tags:
       - rust

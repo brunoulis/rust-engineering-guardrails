@@ -359,7 +359,7 @@ impl Report {
                 "producer",
                 obj([
                     ("skill", "rust-engineering-guardrails".into()),
-                    ("skillVersion", "1.3.1".into()),
+                    ("skillVersion", "1.4.0".into()),
                     ("tool", "rust-guardrails".into()),
                     ("toolVersion", env!("CARGO_PKG_VERSION").into()),
                 ]),
