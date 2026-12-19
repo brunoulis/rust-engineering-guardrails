@@ -1,24 +1,115 @@
 # Install Rust Engineering Guardrails
 
-Install only the language skill needed by the project. This repository distributes a portable skill folder with supporting resources; native plugin manifests, lifecycle hooks and persistent mode switches are not supplied.
+Install only the language skill needed by the project. This repository distributes a portable, lightweight skill folder (~500 KB before compiling the optional binary) with supporting resources; native plugin manifests, lifecycle hooks and persistent mode switches are not supplied.
 
-## Choose scope and agent
+## Quick start: one-command universal install
 
-The repository root containing `SKILL.md` is the skill folder. Keep its references, templates, examples and tool sources together. Use a clean checkout/release or a curated copy; do not ship `.git`, build outputs, caches, `node_modules`, credentials or external audit corpora. If the destination already contains a skill with this name, inspect and preserve local changes before replacing it.
+No Node.js, npm, or full git history clone is required. The installer downloads only the runtime payload (excluding `.git/`, `.github/`, `docs/`, `examples/`, `tools/rust-guardrails/target/` and `tests/`), stores **one canonical copy** under `.agents/skills/rust-engineering-guardrails/`, and creates lightweight symlinks (POSIX) or NTFS Directory Junctions (Windows, no administrator rights needed) for every detected harness.
 
-| Agent | Project directory | Personal directory |
-|---|---|---|
-| Codex | `.agents/skills/rust-engineering-guardrails/` | `~/.agents/skills/rust-engineering-guardrails/` |
-| Claude Code | `.claude/skills/rust-engineering-guardrails/` | `~/.claude/skills/rust-engineering-guardrails/` |
-| Hermes Agent | `.hermes/skills/rust-engineering-guardrails/` | `~/.hermes/skills/rust-engineering-guardrails/` |
+### macOS / Linux / WSL
 
-Project paths are relative to the **consuming project**, not this source repository. In a mixed-language repo, select the affected package/task and install the relevant skills; installation does not make every installed skill relevant on every turn.
+```sh
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh
+```
 
-## Option A: portable folder installation
+With flags (note `-s --`):
 
-Copy the clean folder to one destination above, with `SKILL.md` directly inside `rust-engineering-guardrails/`. Do not copy only SKILL.md or nest the repository folder twice. This route needs no Node/npm and does not run the bundled tools. With a verified Git repository URL, cloning directly into a new destination is another option; select a reviewed release or commit for reproducibility.
+```sh
+# Install into the current project for specific harnesses
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --project . --agent claude-code,cursor
 
-## Option B: skills CLI
+# Preview detected harnesses and RAM profile without writing
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --dry-run
+
+# Build the optional auditor binary and auto-delete its target/ build cache
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --with-tool
+```
+
+### Windows (PowerShell 5.1+ / 7+)
+
+```powershell
+irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
+```
+
+With environment overrides (when piping to `iex`):
+
+```powershell
+$env:RUST_RAILS_SCOPE="project"; $env:RUST_RAILS_AGENTS="claude-code,cursor"; irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
+```
+
+Or run the script directly with parameters (`-Project . -Agent claude-code,cursor`, `-All`, `-Copy`, `-WithTool`, `-CleanCache`, `-Jobs 1`, `-DryRun`, `-ListAgents`, `-Uninstall`, `-Force`).
+
+> **Note:** For reproducible installs, pin a reviewed tag or commit with `--ref <tag-or-sha>` (or `$env:RUST_RAILS_REF`). Local improvements are not available remotely until pushed.
+
+## Supported harnesses and directories
+
+| Harness | `--agent` ID (aliases) | Personal directory (default) | Project directory (`--project`) |
+|---|---|---|---|
+| Universal standard (Codex, Antigravity) | `agents` (`codex`, `antigravity`) | `~/.agents/skills/rust-engineering-guardrails/` | `.agents/skills/rust-engineering-guardrails/` |
+| Claude Code | `claude-code` (`claude`) | `~/.claude/skills/rust-engineering-guardrails/` | `.claude/skills/rust-engineering-guardrails/` |
+| Cursor | `cursor` | `~/.cursor/skills/rust-engineering-guardrails/` | `.cursor/skills/rust-engineering-guardrails/` |
+| Gemini CLI | `gemini-cli` (`gemini`) | `~/.gemini/skills/rust-engineering-guardrails/` | `.gemini/skills/rust-engineering-guardrails/` |
+| OpenCode | `opencode` | `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/rust-engineering-guardrails/` | `.opencode/skills/rust-engineering-guardrails/` |
+| Windsurf | `windsurf` | `~/.codeium/windsurf/skills/rust-engineering-guardrails/` | `.windsurf/skills/rust-engineering-guardrails/` |
+| GitHub Copilot | `copilot` (`github-copilot`) | `~/.copilot/skills/rust-engineering-guardrails/` | `.github/skills/rust-engineering-guardrails/` |
+| Hermes Agent | `hermes` (`hermes-agent`) | `${HERMES_HOME:-~/.hermes}/skills/rust-engineering-guardrails/` | `.hermes/skills/rust-engineering-guardrails/` |
+| Roo Code | `roo` (`roo-code`) | `~/.roo/skills/rust-engineering-guardrails/` | `.roo/skills/rust-engineering-guardrails/` |
+| Cline | `cline` | `~/.cline/skills/rust-engineering-guardrails/` | `.cline/skills/rust-engineering-guardrails/` |
+
+Project paths are relative to the **consuming project**, not this source repository. The installer records `.install-manifest` inside the canonical directory and refuses to overwrite an unmanaged existing directory unless `--force` (`-Force`) is passed.
+
+### Installer options
+
+| Flag (`install.sh` / `install.ps1`) | Purpose |
+|---|---|
+| `--global` / `-Global` | Install for the current user (default) |
+| `--project [dir]` / `-Project <dir>` | Install into a project directory |
+| `--agent <csv>` / `-Agent <csv>` | Target specific harnesses (repeatable) |
+| `--all` / `-All` | Link/junction all supported harnesses |
+| `--copy` / `-Copy` | Copy files into each harness instead of symlinking/junctioning |
+| `--with-tool` / `-WithTool` | Build `tools/rust-guardrails` (`--release --locked`) if Cargo exists, free RAM >= 1024 MB and free disk >= 1024 MB; promotes binary to `bin/` and deletes `target/` |
+| `--clean-cache` / `-CleanCache` | Delete any leftover `tools/rust-guardrails/target/` cache inside the canonical install |
+| `--jobs <N>` / `-Jobs <N>` | Override detected Cargo build jobs (>= 1) |
+| `--ref <ref>` / `-Ref <ref>` | Branch, tag, or commit to fetch (default: `main`) |
+| `--source <dir>` / `-Source <dir>` | Install from a local directory (offline/CI) |
+| `--dry-run` / `-DryRun` | Show RAM profile and planned actions without writing |
+| `--list-agents` / `-ListAgents` | List harnesses, detection status and paths |
+| `--uninstall` / `-Uninstall` | Remove only managed links/junctions and canonical dir |
+| `--force` / `-Force` | Overwrite unmanaged existing dirs or bypass `--with-tool` RAM/disk guards |
+
+## Memory-safe and disk-cache-safe behavior
+
+Both installers and the bundled wrapper scripts (`scripts/run-guardrails.sh`, `scripts/run-guardrails.ps1`) inspect live system RAM (`MemAvailable` on Linux, `sysctl` + `vm_stat` on macOS, `Win32_OperatingSystem` on Windows) and free disk space:
+
+| Profile | Condition | `CARGO_BUILD_JOBS` / `RUST_TEST_THREADS` | `CARGO_INCREMENTAL` | Auditor flag |
+|---|---|---|---|---|
+| `low` | Free < 2048 MB **or** total <= 8192 MB | `1` | `0` (off) | `--low-memory` |
+| `medium` | 2048–6143 MB free and total > 8192 MB | `2` | default | `--jobs 2` |
+| `high` | Free >= 6144 MB and total > 8192 MB | `4` | default | `--jobs 4` |
+
+- **Zero leftover skill build cache:** `--with-tool` (and lazy builds in `scripts/run-guardrails.sh` / `run-guardrails.ps1`) compile with `CARGO_INCREMENTAL=0`, promote the release binary to `<skill>/bin/rust-guardrails[.exe]`, and **immediately delete** `<skill>/tools/rust-guardrails/target/`.
+- **RAM & disk guards before execution:**
+  - POSIX: `<skill>/scripts/run-guardrails.sh report <crate> --format agent`
+  - Windows: `<skill>\scripts\run-guardrails.ps1 report <crate> --format agent`
+  - Refuses to start with exit `75` if free RAM < 1024 MB (lazy build), < 768 MB (build-backed `gate` / `report --with`), or < 256 MB (static scan), or if free disk < 1024 MB before any Cargo build. Notices go to `stderr` so `stdout` stays valid for JSON/SARIF/agent output.
+  - The auditor binary itself also supports `--jobs N` and `--low-memory` directly on `report` and `gate`.
+- **Clean Cargo compilation caches safely:**
+  ```sh
+  # Preview reclaimable incremental/doc cache without deleting
+  <skill>/scripts/clean-cache.sh /path/to/workspace --dry-run
+
+  # Default: trim target/*/incremental, target/doc and leftover skill target/ (keeps binaries)
+  <skill>/scripts/clean-cache.sh /path/to/workspace
+
+  # Full cleanup of Cargo target/ directories (only where a sibling Cargo.toml exists)
+  <skill>/scripts/clean-cache.sh /path/to/workspace --all
+
+  # Only clean when total cache exceeds 4096 MB
+  <skill>/scripts/clean-cache.sh /path/to/workspace --all --if-over-mb 4096
+  ```
+  On Windows, use `<skill>\scripts\clean-cache.ps1` with `-DryRun`, `-All`, `-IfOverMb`, or `-SkillOnly`. You can also invoke it via `scripts/run-guardrails.sh clean-cache ...`. It never follows symlinks and never deletes a `target/` directory without a sibling `Cargo.toml`.
+
+## Alternative A: skills CLI
 
 The [skills CLI 1.8.1](https://github.com/vercel-labs/skills/tree/v1.8.1) requires Node >=22.20.0. This optional installer dependency is separate from the language's own toolchain. From the consuming project, replace the quoted path with a clean checkout of this skill:
 
@@ -28,9 +119,11 @@ npx --yes skills@1.8.1 add "<absolute-path-to-clean-skill-folder>" --skill rust-
 npx --yes skills@1.8.1 list --agent codex
 ```
 
-Choose `--agent claude-code` or `--agent hermes-agent` for those hosts. Add `--global` only for an intentional personal installation. `--copy` avoids relying on symlink privileges. The first `--yes` belongs to npx; the installer still presents its own confirmation. Do not use `--all` to install unrelated skills/agents.
+Choose `--agent claude-code` or `--agent hermes-agent` for those hosts. Add `--global` only for an intentional personal installation. `--copy` avoids relying on symlink privileges. Do not use `--all` to install unrelated skills/agents.
 
-A published, verified GitHub source can replace the local path, using `owner/repository@<reviewed-tag-or-full-commit>`. Confirm that revision contains this skill and its resources; local improvements are not available remotely until published. Local-source copies are not assumed to auto-update from GitHub.
+## Alternative B: manual portable folder installation
+
+Copy the clean folder to one destination above, with `SKILL.md` directly inside `rust-engineering-guardrails/`. Do not copy only `SKILL.md` or nest the repository folder twice. This route needs no Node/npm and does not run the bundled tools. Do not ship `.git`, `target/`, build outputs, caches, `node_modules`, credentials or external audit corpora.
 
 ## Confirm discovery and language scope
 
@@ -40,29 +133,26 @@ Refresh the host's skill list or start a new session if needed. Verify the insta
 
 Scope: Rust crates, workspaces, ownership, errors, concurrency, safety and measured performance. Preserve the project's features, targets and MSRV; do not impose C++ or Flutter patterns.
 
-A successful file copy or CLI listing proves placement, not that a running host loaded or followed the instructions. Check the host's skill picker/explicit invocation and inspect its response. Resolve duplicate copies with the same name if the wrong revision loads; do not assume hosts merge them.
+A successful file copy or CLI listing proves placement, not that a running host loaded or followed the instructions. Check the host's skill picker/explicit invocation and inspect its response.
 
 ## Optional tool preparation
 
-The instructions need no Rust toolchain. The optional auditor currently declares Rust 1.96 as its MSRV. Build and test from the installed skill folder without installing a global binary:
+The instructions need no Rust toolchain. The optional auditor currently declares Rust 1.96 as its MSRV. Prefer `install.sh --with-tool` (or `scripts/run-guardrails.sh`, which builds lazily and cleans `target/`). Manual build from source:
 
 ```sh
-cargo build --manifest-path tools/rust-guardrails/Cargo.toml --locked
+cargo build --manifest-path tools/rust-guardrails/Cargo.toml --locked --release
 cargo test --manifest-path tools/rust-guardrails/Cargo.toml --locked
 ```
 
-Use `cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- --help` to inspect the auditor. Optional Clippy/compiler analysis is a separate choice that can execute the audited project's build code.
-
-Use the project's own versions for its checks. Installing the skill does not authorize dependency upgrades, builds of an arbitrary target, source cleanup or adding CI to that target. Full contributor checks are in [CONTRIBUTING.md](CONTRIBUTING.md).
-
 ## Optional project routing and maintenance
 
-If persistent project guidance is wanted, merge the language-scoped paragraph from [the routing template](templates/always-on-agent-rule.md) into the existing AGENTS.md/CLAUDE.md or supported host configuration. Preserve existing instructions. Keep detailed guidance in the skill; do not paste its entire contents into every prompt or enforce it on unrelated languages.
+If persistent project guidance is wanted, merge the language-scoped paragraph from [the routing template](templates/always-on-agent-rule.md) into the existing `AGENTS.md`/`CLAUDE.md` or supported host configuration. Preserve existing instructions.
 
-For an update, review the source/revision diff and any tool requirements, preserve local customization, replace/update only this skill and repeat discovery and relevant tool checks. Do not bulk-update language dependencies. For removal, remove only this skill's verified installation/copy/link and its own optional routing paragraph; keep other skills and project instructions.
+- **Update:** re-run the same one-command installer (it refreshes only managed files under the canonical directory and preserves symlinks/junctions). Review diff/ref changes first if pinning versions.
+- **Uninstall:** run `install.sh --uninstall` (or `install.ps1 -Uninstall`), adding `--project <dir>` for a project installation. Only managed links/junctions and the canonical directory are removed; sibling skills and project files remain untouched.
 
 ## Basis and verification limits
 
 The distribution pattern is informed by [Ponytail installation](https://github.com/DietrichGebert/ponytail/blob/main/INSTALL.md) and [agent portability](https://github.com/DietrichGebert/ponytail/blob/main/docs/agent-portability.md): shared skill content with host-specific installation. Ponytail's plugin commands require its adapters; they are not commands for this repository.
 
-Paths checked against official [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills) and [Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills/) documentation on 2026-11-14. CLI flags and agent IDs checked against [skills 1.8.1](https://github.com/vercel-labs/skills/blob/v1.8.1/docs/commands.md). Host discovery and OS support must be reported separately from an installer smoke test.
+Core paths checked against official [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills), [Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills/) and [skills 1.8.1](https://github.com/vercel-labs/skills/blob/v1.8.1/docs/commands.md) documentation. Host discovery and OS support must be reported separately from an installer smoke test.

@@ -16,6 +16,11 @@ cargo build --release --timings
 
 Caveats: `--all-features` may be impossible when mutually exclusive features or target constraints exist; choose valid feature combinations. `-D warnings` is strict and may surface existing debt; don't silently disable it or claim success. `cargo build --timings` is optional and for compile-time analysis. Test performance in release mode with representative inputs.
 
+### Memory and disk-cache hygiene
+
+- On machines with <= 8 GB total or < 2 GB free RAM, run Cargo commands sequentially (never concurrently), pass `--low-memory` (or `--jobs N`) to `rust-guardrails report` / `gate`, or launch through `scripts/run-guardrails.sh` / `scripts/run-guardrails.ps1` (which set `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `CARGO_INCREMENTAL=0` and enforce RAM/disk guards).
+- Cargo `target/` directories can grow to many gigabytes across workspaces and toolchains. Outside read-only audits, trim incremental/doc caches with `scripts/clean-cache.sh [ROOT] [--dry-run]`, or clear Cargo `target/` directories safely with `--all` (only removes `target/` beside a `Cargo.toml`; supports `--if-over-mb <MB>`). On Windows, use `scripts/clean-cache.ps1`.
+
 ## Verification matrix
 
 Attribute each result to the contract and actual selection, using this documentary matrix in the [handoff](agent-workflow.md#standard-deliverable) or [refactor record](../templates/refactor-plan.md). It requires no new auditor fields.

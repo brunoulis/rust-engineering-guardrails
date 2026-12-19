@@ -29,6 +29,8 @@ SOURCE OPTIONS (report, gate, audit, triage):
   --limit N             findings shown per section (default 30)
   --format FMT          report: text|agent|markdown|json|sarif|guardrails; gate/audit/triage/bench-compare: text|json
   --verbose             report --format agent: also info findings, evidence and limitations
+  --jobs N              cap Cargo build jobs and test threads for report/gate
+  --low-memory          set CARGO_INCREMENTAL=0 and default --jobs to 1 for report/gate
   --config FILE         project profile (default ROOT/.rust-rails.toml)
   --write-baseline FILE write a debt snapshot (report only)
   --baseline FILE       compare debt in report without --criterion
@@ -146,6 +148,8 @@ pub struct Opts {
     pub noise: f64,
     pub max_regression: Option<f64>,
     pub verbose: bool,
+    pub jobs: Option<usize>,
+    pub low_memory: bool,
     pub skip: Vec<String>,
     /// gate: how many times `cargo test` runs (intermittent failures).
     pub repeat: usize,
@@ -209,6 +213,8 @@ impl Opts {
             noise: 2.0,
             max_regression: None,
             verbose: false,
+            jobs: None,
+            low_memory: false,
             skip: vec![],
             repeat: 1,
             cargo_args: vec![],
@@ -301,6 +307,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--clippy-arg" => o.clippy_args.push(next(&mut args, &a)?),
             "--cargo-arg" => o.cargo_args.push(next(&mut args, &a)?),
             "--verbose" | "-v" => o.verbose = true,
+            "--jobs" => {
+                let v = next(&mut args, &a)?;
+                o.jobs = Some(v.parse::<usize>().ok().filter(|n| *n >= 1).ok_or("--jobs needs a positive number")?);
+            }
+            "--low-memory" => o.low_memory = true,
             "--add" => o.add_rules.push(next(&mut args, &a)?),
             "--write-scope" => o.write_scope.push(next(&mut args, &a)?),
             "--original" => o.original.push(next(&mut args, &a)?),
@@ -381,6 +392,9 @@ fn validate(o: &Opts) -> Result<(), String> {
     if o.cmd != Cmd::Gate && gate_only {
         return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --write-scope, --original, --port, --pure, --base and --accept-fixture are only supported by gate".into());
     }
+    if o.cmd != Cmd::Report && o.cmd != Cmd::Gate && (o.jobs.is_some() || o.low_memory) {
+        return Err("--jobs and --low-memory are only supported by report and gate".into());
+    }
     if o.max_file_lines == 0 || o.max_fn_lines == 0 {
         return Err("--max-file-lines and --max-fn-lines must be positive".into());
     }
@@ -448,5 +462,17 @@ mod tests {
     fn explain_takes_rule() {
         let o = p("explain clone_in_loop").unwrap();
         assert_eq!((o.cmd, o.rule.as_deref()), (Cmd::Explain, Some("clone_in_loop")));
+    }
+
+    #[test]
+    fn jobs_and_low_memory_parse_and_validate() {
+        let r = p("report . --jobs 2 --low-memory").unwrap();
+        assert_eq!((r.jobs, r.low_memory), (Some(2), true));
+        let g = p("gate . --jobs 1").unwrap();
+        assert_eq!((g.jobs, g.low_memory), (Some(1), false));
+        assert_eq!(p("gate . --jobs 0").unwrap_err(), "--jobs needs a positive number");
+        assert_eq!(p("report . --jobs x").unwrap_err(), "--jobs needs a positive number");
+        assert_eq!(p("audit . --jobs 2").unwrap_err(), "--jobs and --low-memory are only supported by report and gate");
+        assert_eq!(p("audit . --low-memory").unwrap_err(), "--jobs and --low-memory are only supported by report and gate");
     }
 }

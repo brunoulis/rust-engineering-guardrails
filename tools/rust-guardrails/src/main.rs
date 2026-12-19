@@ -58,6 +58,7 @@ fn main() {
 
 fn run() -> Result<i32, String> {
     let o = cli::parse(std::env::args().skip(1))?;
+    analyzers::set_cargo_limits(analyzers::CargoLimits { jobs: o.jobs.or(o.low_memory.then_some(1)), disable_incremental: o.low_memory });
     match o.cmd {
         Cmd::Help => println!("{}", cli::USAGE),
         Cmd::Version => println!("rust-guardrails {} (ast engine: {})", env!("CARGO_PKG_VERSION"), if scan::ast_available() { "yes" } else { "no" }),

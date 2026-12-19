@@ -68,6 +68,57 @@ jobs:
         run: cmake --build examples/ffi-contract/build --config Release
       - name: Execute actual C consumer
         run: ctest --test-dir examples/ffi-contract/build -C Release --output-on-failure --no-tests=error
+      - name: Check POSIX installer and cache scripts syntax
+        if: runner.os != 'Windows'
+        shell: sh
+        run: sh -n install.sh scripts/run-guardrails.sh scripts/clean-cache.sh
+      - name: Smoke test POSIX installer, wrapper, and cache cleanup
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          tmp_proj=$(mktemp -d "${TMPDIR:-/tmp}/rust-rails-ci.XXXXXX")
+          trap 'rm -rf "$tmp_proj"' EXIT
+          ./install.sh --source . --project "$tmp_proj" --all --with-tool
+          test -x "$tmp_proj/.agents/skills/rust-engineering-guardrails/bin/rust-guardrails"
+          test ! -d "$tmp_proj/.agents/skills/rust-engineering-guardrails/tools/rust-guardrails/target"
+          test -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
+          "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/run-guardrails.sh" report tools/rust-guardrails --format json > /dev/null
+          "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/clean-cache.sh" tools/rust-guardrails --dry-run
+          ./install.sh --project "$tmp_proj" --uninstall
+          test ! -e "$tmp_proj/.agents/skills/rust-engineering-guardrails"
+          test ! -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
+      - name: Smoke test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\install.ps1 -Source . -Project $env:RUNNER_TEMP\rust-rails-ci -All -WithTool
+      - name: Verify Windows binary promoted and target cleaned
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $canon = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails'
+          if (-not (Test-Path (Join-Path $canon 'bin\rust-guardrails.exe'))) { throw 'Missing promoted binary' }
+          if (Test-Path (Join-Path $canon 'tools\rust-guardrails\target')) { throw 'target\ cache was not removed' }
+      - name: Smoke test Windows wrapper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $wrapper = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails\scripts\run-guardrails.ps1'
+          & $wrapper report tools/rust-guardrails --format json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "run-guardrails.ps1 exited $LASTEXITCODE" }
+      - name: Smoke test Windows cache cleaner dry-run
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cleaner = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails\scripts\clean-cache.ps1'
+          & $cleaner tools/rust-guardrails -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "clean-cache.ps1 exited $LASTEXITCODE" }
+      - name: Smoke test Windows uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\install.ps1 -Project $env:RUNNER_TEMP\rust-rails-ci -Uninstall
+          $canon = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails'
+          if (Test-Path $canon) { throw 'Canonical dir was not removed' }
 
   loom:
     runs-on: ubuntu-latest

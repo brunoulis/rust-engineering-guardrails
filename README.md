@@ -24,9 +24,25 @@ Security imports validate saved cargo-audit data; they do not run a scan, establ
 
 ## Install
 
-See [INSTALL.md](INSTALL.md) for Codex, Claude Code and Hermes setup, local/personal scope, the skills CLI and discovery checks. Unzip the complete skill into the selected directory so that `SKILL.md` is directly inside `rust-engineering-guardrails/`.
+Install with **one command** (no Node.js/npm required, single canonical copy + symlinks/junctions for all detected AI harnesses, live RAM/disk guards, and automatic cleanup of the skill's `target/` build cache). See [INSTALL.md](INSTALL.md) for all flags, memory profiles, supported harnesses, `npx skills` and manual installation.
 
-The instructions do not require Rust to be installed. To build the optional auditor, use a compatible stable Rust toolchain (MSRV 1.96); `clippy` and `cargo-llvm-lines` are optional. From the skill root, the following explicitly installs a binary into Cargo's bin directory (use the local build/run alternative in INSTALL.md if preferred):
+**macOS / Linux / WSL:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
+```
+
+It auto-detects Claude Code, Codex/Antigravity (universal `~/.agents/skills`), Cursor, Gemini CLI, OpenCode, Windsurf, GitHub Copilot, Hermes Agent, Roo Code and Cline. Add `--project .` (or `$env:RUST_RAILS_SCOPE="project"`) for a project-local install, `--agent <list>` to choose harnesses, `--with-tool` to build the auditor binary into `bin/` and auto-delete its `target/` cache, and `--uninstall` to remove only managed files.
+
+For RAM- and disk-safe runs, prefer `<skill>/scripts/run-guardrails.sh` (or `run-guardrails.ps1`), which caps `CARGO_BUILD_JOBS`/`RUST_TEST_THREADS`, adds `--low-memory` when RAM is tight, and refuses to start builds under low RAM/disk. Clean stale Cargo compilation caches safely with `<skill>/scripts/clean-cache.sh [ROOT] [--dry-run] [--all] [--if-over-mb N]` (or `clean-cache.ps1`).
+
+The instructions do not require Rust to be installed. To build the optional auditor directly (MSRV 1.96; `clippy` and `cargo-llvm-lines` are optional):
 
 ```bash
 cargo install --path tools/rust-guardrails --locked
