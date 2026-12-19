@@ -19,7 +19,7 @@ Caveats: `--all-features` may be impossible when mutually exclusive features or 
 ### Memory and disk-cache hygiene
 
 - On machines with <= 8 GB total or < 2 GB free RAM, run Cargo commands sequentially (never concurrently), pass `--low-memory` (or `--jobs N`) to `rust-guardrails report` / `gate`, or launch through `scripts/run-guardrails.sh` / `scripts/run-guardrails.ps1` (which set `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `CARGO_INCREMENTAL=0` and enforce RAM/disk guards).
-- Cargo `target/` directories can grow to many gigabytes across workspaces and toolchains. Outside read-only audits, trim incremental/doc caches with `scripts/clean-cache.sh [ROOT] [--dry-run]`, or clear Cargo `target/` directories safely with `--all` (only removes `target/` beside a `Cargo.toml`; supports `--if-over-mb <MB>`). On Windows, use `scripts/clean-cache.ps1`.
+- Cargo `target/` directories can grow to 100–300 GB across workspaces because Cargo never removes stale artifact hashes in `target/*/deps/` and `target/*/build/` after toolchain, feature or `Cargo.lock` updates, and each repo/worktree keeps its own copy. Outside read-only audits, run `scripts/clean-cache.sh [ROOT] --sweep` (14-day retention + 25 GB LRU budget) to keep active projects warm while pruning stale hashes in active `target/` dirs and deleting inactive/oldest `target/` dirs. Add `--include-cargo-cache` to also clean stale `$CARGO_HOME/registry/src` and `git/checkouts` (never touches `bin/` or credentials). Supports `--dry-run`, `--older-than-days <N>`, `--budget-gb <G>`, `--if-over-mb <MB>`, and `--all`. Only removes `target/` beside a `Cargo.toml`. On Windows, use `scripts/clean-cache.ps1`.
 
 ## Verification matrix
 

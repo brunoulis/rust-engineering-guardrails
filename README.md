@@ -40,7 +40,7 @@ irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main
 
 It auto-detects Claude Code, Codex/Antigravity (universal `~/.agents/skills`), Cursor, Gemini CLI, OpenCode, Windsurf, GitHub Copilot, Hermes Agent, Roo Code and Cline. Add `--project .` (or `$env:RUST_RAILS_SCOPE="project"`) for a project-local install, `--agent <list>` to choose harnesses, `--with-tool` to build the auditor binary into `bin/` and auto-delete its `target/` cache, and `--uninstall` to remove only managed files.
 
-For RAM- and disk-safe runs, prefer `<skill>/scripts/run-guardrails.sh` (or `run-guardrails.ps1`), which caps `CARGO_BUILD_JOBS`/`RUST_TEST_THREADS`, adds `--low-memory` when RAM is tight, and refuses to start builds under low RAM/disk. Clean stale Cargo compilation caches safely with `<skill>/scripts/clean-cache.sh [ROOT] [--dry-run] [--all] [--if-over-mb N]` (or `clean-cache.ps1`).
+For RAM- and disk-safe runs, prefer `<skill>/scripts/run-guardrails.sh` (or `run-guardrails.ps1`), which caps `CARGO_BUILD_JOBS`/`RUST_TEST_THREADS`, adds `--low-memory` when RAM is tight, and refuses to start builds under low RAM/disk. Clean stale Cargo compilation caches safely with `<skill>/scripts/clean-cache.sh ~/Development --sweep [--dry-run]` (14-day retention + 25 GB LRU cap; also supports `--older-than-days`, `--budget-gb`, `--include-cargo-cache`, `--all`, `--if-over-mb N` and `clean-cache.ps1`).
 
 The instructions do not require Rust to be installed. To build the optional auditor directly (MSRV 1.96; `clippy` and `cargo-llvm-lines` are optional):
 

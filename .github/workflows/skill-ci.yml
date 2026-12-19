@@ -84,6 +84,7 @@ jobs:
           test -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
           "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/run-guardrails.sh" report tools/rust-guardrails --format json > /dev/null
           "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/clean-cache.sh" tools/rust-guardrails --dry-run
+          "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/clean-cache.sh" tools/rust-guardrails --sweep --dry-run
           ./install.sh --project "$tmp_proj" --uninstall
           test ! -e "$tmp_proj/.agents/skills/rust-engineering-guardrails"
           test ! -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
@@ -112,6 +113,13 @@ jobs:
           $cleaner = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails\scripts\clean-cache.ps1'
           & $cleaner tools/rust-guardrails -DryRun
           if ($LASTEXITCODE -ne 0) { throw "clean-cache.ps1 exited $LASTEXITCODE" }
+      - name: Smoke test Windows cache cleaner sweep dry-run
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cleaner = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails\scripts\clean-cache.ps1'
+          & $cleaner tools/rust-guardrails -Sweep -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "clean-cache.ps1 -Sweep exited $LASTEXITCODE" }
       - name: Smoke test Windows uninstall
         if: runner.os == 'Windows'
         shell: pwsh

@@ -93,21 +93,25 @@ Both installers and the bundled wrapper scripts (`scripts/run-guardrails.sh`, `s
   - Windows: `<skill>\scripts\run-guardrails.ps1 report <crate> --format agent`
   - Refuses to start with exit `75` if free RAM < 1024 MB (lazy build), < 768 MB (build-backed `gate` / `report --with`), or < 256 MB (static scan), or if free disk < 1024 MB before any Cargo build. Notices go to `stderr` so `stdout` stays valid for JSON/SARIF/agent output.
   - The auditor binary itself also supports `--jobs N` and `--low-memory` directly on `report` and `gate`.
-- **Clean Cargo compilation caches safely:**
+- **Clean Cargo compilation caches safely (lifecycle & LRU budget):**
   ```sh
-  # Preview reclaimable incremental/doc cache without deleting
-  <skill>/scripts/clean-cache.sh /path/to/workspace --dry-run
+  # Recommended periodic sweep: 14-day retention + 25 GB LRU cap (preview first)
+  <skill>/scripts/clean-cache.sh ~/Development --sweep --dry-run
+  <skill>/scripts/clean-cache.sh ~/Development --sweep
 
-  # Default: trim target/*/incremental, target/doc and leftover skill target/ (keeps binaries)
+  # Custom retention & budget + stale global Cargo registry/git checkouts
+  <skill>/scripts/clean-cache.sh ~/Development --older-than-days 14 --budget-gb 25 --include-cargo-cache
+
+  # Default quick trim: target/*/incremental, target/doc and leftover skill target/ (keeps binaries)
   <skill>/scripts/clean-cache.sh /path/to/workspace
 
   # Full cleanup of Cargo target/ directories (only where a sibling Cargo.toml exists)
-  <skill>/scripts/clean-cache.sh /path/to/workspace --all
-
-  # Only clean when total cache exceeds 4096 MB
   <skill>/scripts/clean-cache.sh /path/to/workspace --all --if-over-mb 4096
   ```
-  On Windows, use `<skill>\scripts\clean-cache.ps1` with `-DryRun`, `-All`, `-IfOverMb`, or `-SkillOnly`. You can also invoke it via `scripts/run-guardrails.sh clean-cache ...`. It never follows symlinks and never deletes a `target/` directory without a sibling `Cargo.toml`.
+  - Inactive projects (`>= N` days old) lose their entire `target/`; active projects keep their warm cache and only prune stale entries in `deps/`, `build/`, `incremental/`, `doc/`, `flycheck*` and `rust-analyzer`.
+  - `--budget-gb` (or `--budget-mb`) evicts the **least-recently-used** `target/` directories first until total usage fits within the cap, leaving active projects untouched.
+  - `--include-cargo-cache` cleans regenerable `$CARGO_HOME/registry/src` and `$CARGO_HOME/git/checkouts` (respecting `--older-than-days`); it never touches `bin/`, `credentials*` or `config.toml`.
+  - On Windows, use `<skill>\scripts\clean-cache.ps1` with `-Sweep`, `-OlderThanDays`, `-BudgetGb`, `-IncludeCargoCache`, `-DryRun`, `-All`, `-IfOverMb`, or `-SkillOnly`. You can also invoke it via `scripts/run-guardrails.sh clean-cache ...`. It never follows symlinks and never deletes a `target/` directory without a sibling `Cargo.toml`.
 
 ## Alternative A: skills CLI
 
