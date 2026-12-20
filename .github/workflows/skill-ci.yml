@@ -36,6 +36,34 @@ jobs:
         run: cargo clippy --manifest-path tools/rust-guardrails/Cargo.toml --locked --all-targets -- -D warnings
       - name: Lint dependency-free core
         run: cargo clippy --manifest-path tools/rust-guardrails/Cargo.toml --locked --no-default-features --all-targets -- -D warnings
+      - name: Run auditor self-gate
+        run: cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- gate tools/rust-guardrails --skip fmt,clippy,test
+      - name: Validate repo docs, versions, and guardrails schema (POSIX)
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/rust-schema.XXXXXX")
+          trap 'rm -rf "$tmp_dir"' EXIT
+          mkdir -p "$tmp_dir/empty"
+          cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- report tools/rust-guardrails/tests/fixtures/sample --no-metadata --format guardrails --output "$tmp_dir/complete.json"
+          cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- report "$tmp_dir/empty" --no-metadata --format guardrails --output "$tmp_dir/incomplete.json"
+          python3 .github/scripts/verify-repo.py --validate-json "$tmp_dir/complete.json" --validate-json "$tmp_dir/incomplete.json"
+      - name: Validate repo docs, versions, and guardrails schema (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmpDir = Join-Path $env:RUNNER_TEMP ("rust-schema-" + [System.Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path (Join-Path $tmpDir 'empty') -Force | Out-Null
+          try {
+            cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- report tools/rust-guardrails/tests/fixtures/sample --no-metadata --format guardrails --output (Join-Path $tmpDir 'complete.json')
+            if ($LASTEXITCODE -ne 0) { throw "complete export exited $LASTEXITCODE" }
+            cargo run --manifest-path tools/rust-guardrails/Cargo.toml --locked -- report (Join-Path $tmpDir 'empty') --no-metadata --format guardrails --output (Join-Path $tmpDir 'incomplete.json')
+            if ($LASTEXITCODE -ne 0) { throw "incomplete export exited $LASTEXITCODE" }
+            python .github/scripts/verify-repo.py --validate-json (Join-Path $tmpDir 'complete.json') --validate-json (Join-Path $tmpDir 'incomplete.json')
+            if ($LASTEXITCODE -ne 0) { throw "verify-repo.py exited $LASTEXITCODE" }
+          } finally {
+            if (Test-Path $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
+          }
       - name: Compile ownership example
         run: rustc --edition 2021 --test examples/split_state.rs -o tools/rust-guardrails/target/split-state-test.exe
       - name: Test ownership example
