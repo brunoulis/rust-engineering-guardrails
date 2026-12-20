@@ -163,9 +163,13 @@ rust-guardrails report /path/to/project --profile service --format markdown --ou
 rust-guardrails report . --profile engine --hot 'crates/sim/**' --deep --format json
 rust-guardrails report . --with clippy --criterion target/criterion --baseline before --candidate after --max-regression 5
 rust-guardrails report . --format agent
+rust-guardrails report . --changed --format agent          # incremental: only .rs files changed vs HEAD
+rust-guardrails report . --changed-base main --format agent
 ```
 
 Every report states **what was checked and what was skipped**, provides a summary matrix (dimension × severity), benchmark verdicts, and a refactoring plan. Each plan item includes its location, rule, confidence, rationale, three options (*keep as is*, *minimal fix*, *structural*), whether to *characterize first*, verification commands, and a *done when* criterion.
+
+Incremental `--changed` / `--changed-base REF` (available on `report`, `audit`, and `triage`) scans only `.rs` files modified, added, staged, or untracked against `REF` (default `HEAD`, including unborn `HEAD`). It cannot be combined with `--write-baseline` or used with `gate`, and `--format guardrails` marks incremental scans as `INCOMPLETE` with an explicit omission.
 
 ### Output formats & exit codes
 
@@ -203,6 +207,8 @@ rust-guardrails bench-compare --criterion target/criterion --baseline main --can
 rust-guardrails explain                  # list every rule
 rust-guardrails explain spawn_in_loop    # playbook for one rule
 rust-guardrails rules .                  # project rules in rust/RULES.md (--add TEXT appends one)
+rust-guardrails doctor .                 # check toolchain, Git, config and baseline readiness
+rust-guardrails init . [--dry-run|--force]  # generate a validated .rust-rails.toml
 rust-guardrails audit  . --format json   # legacy candidate list (pre-1.0 schema 1 + "engine")
 rust-guardrails triage .                 # legacy per-file inspection queue
 rust-guardrails topology .               # raw cargo metadata --no-deps

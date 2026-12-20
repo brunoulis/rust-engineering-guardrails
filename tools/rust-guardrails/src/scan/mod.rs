@@ -46,6 +46,8 @@ pub struct ScanConfig {
     /// Also scan `tests/`, `benches/` and `#[cfg(test)]` module files.
     pub include_tests: bool,
     pub include_ignored: bool,
+    /// When set, scan only `.rs` files changed against this Git revision (plus untracked).
+    pub changed_base: Option<String>,
 }
 
 /// Per-type size facts collected by the AST engine and merged crate-wide.
@@ -499,6 +501,11 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         EngineChoice::Ast => return Err("this build has no AST engine; rebuild with `--features ast` or use `--engine heuristic`".into()),
     };
     let mut inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored)?;
+    let changed = match &c.changed_base {
+        Some(base) => Some((base.as_str(), crate::scope::changed_files(&c.root, base)?)),
+        None => None,
+    };
+    let mut changed_rs = 0usize;
     let cargo_manifests: Vec<PathBuf> = inventory.files.iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).cloned().collect();
     let mut findings = Vec::new();
     let mut scanned_files = Vec::new();
@@ -511,6 +518,12 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         let rel = path.strip_prefix(&c.root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         if glob::any(&c.exclude, &rel) {
             continue;
+        }
+        if let Some((_, set)) = &changed {
+            if !set.contains(&crate::scope::key_of(&rel)) {
+                continue;
+            }
+            changed_rs += 1;
         }
         if let Some(owner) = generated.get(&path) {
             generated_skipped += 1;
@@ -545,6 +558,9 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         scanned_files.push(Scanned { rel, hot, lines: content.lines().count(), scan, extra });
     }
     let generated_tools = tool_names(&skipped_by);
+    if let Some((base, _)) = &changed {
+        inventory.note.push_str(&format!("; incremental scope (--changed against {base}): {changed_rs} changed .rs file(s)"));
+    }
     if generated_skipped > 0 {
         inventory.note.push_str(&format!("; {generated_skipped} generated binding file(s) skipped (left to {generated_tools})"));
     }

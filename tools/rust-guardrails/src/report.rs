@@ -35,6 +35,7 @@ pub struct Report {
     pub bench: Option<BenchResult>,
     pub plan: Vec<PlanItem>,
     pub plan_omitted: usize,
+    pub incremental_scope: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -267,7 +268,7 @@ impl Report {
     }
 
     pub fn analysis_complete(&self) -> bool {
-        !self.analyzers.is_empty() && self.analyzers.iter().all(|run| matches!(self.selected_check_status(run).0, "PASS" | "N/A"))
+        self.incremental_scope.is_none() && !self.analyzers.is_empty() && self.analyzers.iter().all(|run| matches!(self.selected_check_status(run).0, "PASS" | "N/A"))
     }
 
     /// Portable evidence export. Completeness concerns the selected analysis scope;
@@ -300,6 +301,9 @@ impl Report {
             for unmatched in &bench.unmatched {
                 omissions.push(obj([("path", self.root.clone().into()), ("reason", format!("unmatched requested benchmark: {unmatched}").into())]));
             }
+        }
+        if let Some(base) = &self.incremental_scope {
+            omissions.push(obj([("path", self.root.clone().into()), ("reason", format!("incremental --changed scope against {base}").into())]));
         }
         if checks.is_empty() {
             checks.push(obj([

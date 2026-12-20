@@ -17,6 +17,8 @@ USAGE:
   rust-guardrails topology      [ROOT]             raw `cargo metadata --no-deps` JSON
   rust-guardrails explain       [RULE]             playbook for a rule (no RULE: list rules)
   rust-guardrails rules         [ROOT] [--add TEXT]  project rules (rust/RULES.md, shared with rust-anything)
+  rust-guardrails doctor        [ROOT] [--format F]  check toolchain, Git, config and baseline readiness
+  rust-guardrails init          [ROOT] [--force|--dry-run]  generate .rust-rails.toml tailored to the project
 
 SOURCE OPTIONS (report, gate, audit, triage):
   --profile service|engine|library|ffi|prototype   (default service)
@@ -24,10 +26,12 @@ SOURCE OPTIONS (report, gate, audit, triage):
   --exclude GLOB        skip matching files (repeatable)
   --include-tests       also scan test files and #[cfg(test)] items/statements
   --include-ignored     include Git-ignored source files and Cargo manifests
+  --changed             scan only .rs files changed against HEAD (plus untracked files)
+  --changed-base REF    scan only .rs files changed against Git revision REF
   --engine auto|ast|heuristic   (default auto: ast when compiled in)
   --max-file-lines N (1000)  --max-fn-lines N (80)  --max-fields N (15)  --max-methods N (30)
   --limit N             findings shown per section (default 30)
-  --format FMT          report: text|agent|markdown|json|sarif|guardrails; gate/audit/triage/bench-compare: text|json
+  --format FMT          report: text|agent|markdown|json|sarif|guardrails; gate/rules/doctor/init/audit/triage/bench-compare: text|json
   --verbose             report --format agent: also info findings, evidence and limitations
   --jobs N              cap Cargo build jobs and test threads for report/gate
   --low-memory          set CARGO_INCREMENTAL=0 and default --jobs to 1 for report/gate
@@ -104,6 +108,8 @@ pub enum Cmd {
     Topology,
     Explain,
     Rules,
+    Doctor,
+    Init,
     Help,
     Version,
 }
@@ -124,6 +130,7 @@ pub struct Opts {
     pub exclude: Vec<String>,
     pub include_tests: bool,
     pub include_ignored: bool,
+    pub changed_base: Option<String>,
     pub engine: EngineChoice,
     pub max_file_lines: usize,
     pub max_fn_lines: usize,
@@ -156,6 +163,8 @@ pub struct Opts {
     pub cargo_args: Vec<String>,
     pub gate_baseline: Option<PathBuf>,
     pub add_rules: Vec<String>,
+    pub force: bool,
+    pub dry_run: bool,
     /// gate: globs a change may touch; empty means no write-scope check.
     pub write_scope: Vec<String>,
     /// gate: globs of the original's files; with `port`, enables the port-sync check.
@@ -189,6 +198,7 @@ impl Opts {
             exclude: vec![],
             include_tests: false,
             include_ignored: false,
+            changed_base: None,
             engine: EngineChoice::Auto,
             max_file_lines: 1000,
             max_fn_lines: 80,
@@ -220,6 +230,8 @@ impl Opts {
             cargo_args: vec![],
             gate_baseline: None,
             add_rules: vec![],
+            force: false,
+            dry_run: false,
             write_scope: vec![],
             original: vec![],
             port: vec![],
@@ -248,6 +260,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
         Some("topology") => Cmd::Topology,
         Some("explain") => Cmd::Explain,
         Some("rules") => Cmd::Rules,
+        Some("doctor") => Cmd::Doctor,
+        Some("init") => Cmd::Init,
         Some(other) => return Err(format!("unknown command: {other} (see --help)")),
     };
     let mut o = Opts::new(cmd);
@@ -272,6 +286,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--exclude" => o.exclude.push(next(&mut args, &a)?),
             "--include-tests" => o.include_tests = true,
             "--include-ignored" => o.include_ignored = true,
+            "--changed" => {
+                if o.changed_base.is_none() {
+                    o.changed_base = Some("HEAD".into());
+                }
+            }
+            "--changed-base" => o.changed_base = Some(next(&mut args, &a)?),
             "--engine" => {
                 let v = next(&mut args, &a)?;
                 o.engine = EngineChoice::parse(&v).ok_or(format!("invalid --engine: {v}"))?;
@@ -313,6 +333,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             }
             "--low-memory" => o.low_memory = true,
             "--add" => o.add_rules.push(next(&mut args, &a)?),
+            "--force" => o.force = true,
+            "--dry-run" => o.dry_run = true,
             "--write-scope" => o.write_scope.push(next(&mut args, &a)?),
             "--original" => o.original.push(next(&mut args, &a)?),
             "--port" => o.port.push(next(&mut args, &a)?),
@@ -370,7 +392,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
 fn validate(o: &Opts) -> Result<(), String> {
     let formats: &[&str] = match o.cmd {
         Cmd::Report => &["text", "agent", "markdown", "md", "json", "sarif", "guardrails"],
-        Cmd::Gate | Cmd::Rules | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
+        Cmd::Gate | Cmd::Rules | Cmd::Doctor | Cmd::Init | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
         _ => &["text"],
     };
     if !formats.contains(&o.format()) {
@@ -378,6 +400,9 @@ fn validate(o: &Opts) -> Result<(), String> {
     }
     if o.cmd != Cmd::Rules && !o.add_rules.is_empty() {
         return Err("--add is only supported by rules".into());
+    }
+    if o.cmd != Cmd::Init && (o.force || o.dry_run) {
+        return Err("--force and --dry-run are only supported by init".into());
     }
     let gate_only = !o.skip.is_empty()
         || !o.cargo_args.is_empty()
@@ -394,6 +419,12 @@ fn validate(o: &Opts) -> Result<(), String> {
     }
     if o.cmd != Cmd::Report && o.cmd != Cmd::Gate && (o.jobs.is_some() || o.low_memory) {
         return Err("--jobs and --low-memory are only supported by report and gate".into());
+    }
+    if !matches!(o.cmd, Cmd::Report | Cmd::Audit | Cmd::Triage) && o.changed_base.is_some() {
+        return Err("--changed and --changed-base are only supported by report, audit and triage".into());
+    }
+    if o.changed_base.is_some() && o.write_baseline.is_some() {
+        return Err("cannot combine --changed/--changed-base with --write-baseline".into());
     }
     if o.max_file_lines == 0 || o.max_fn_lines == 0 {
         return Err("--max-file-lines and --max-fn-lines must be positive".into());
@@ -474,5 +505,28 @@ mod tests {
         assert_eq!(p("report . --jobs x").unwrap_err(), "--jobs needs a positive number");
         assert_eq!(p("audit . --jobs 2").unwrap_err(), "--jobs and --low-memory are only supported by report and gate");
         assert_eq!(p("audit . --low-memory").unwrap_err(), "--jobs and --low-memory are only supported by report and gate");
+    }
+
+    #[test]
+    fn changed_flags_parse_and_validate() {
+        assert_eq!(p("report . --changed").unwrap().changed_base.as_deref(), Some("HEAD"));
+        assert_eq!(p("report . --changed-base main").unwrap().changed_base.as_deref(), Some("main"));
+        assert_eq!(p("report . --changed-base main --changed").unwrap().changed_base.as_deref(), Some("main"));
+        assert_eq!(p("audit . --changed").unwrap().changed_base.as_deref(), Some("HEAD"));
+        assert_eq!(p("triage . --changed-base HEAD~1").unwrap().changed_base.as_deref(), Some("HEAD~1"));
+        assert!(p("gate . --changed").is_err());
+        assert!(p("report . --changed --write-baseline b.json").is_err());
+        assert!(p("report . --changed-base").is_err());
+    }
+
+    #[test]
+    fn doctor_and_init_parse_and_validate() {
+        assert_eq!(p("doctor . --format json").unwrap().cmd, Cmd::Doctor);
+        let init = p("init . --profile library --force --dry-run --format json").unwrap();
+        assert_eq!(init.cmd, Cmd::Init);
+        assert!(init.force && init.dry_run);
+        assert_eq!(init.profile, Profile::Library);
+        assert_eq!(p("doctor . --force").unwrap_err(), "--force and --dry-run are only supported by init");
+        assert_eq!(p("report . --dry-run").unwrap_err(), "--force and --dry-run are only supported by init");
     }
 }

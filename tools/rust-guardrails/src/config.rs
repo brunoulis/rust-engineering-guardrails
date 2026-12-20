@@ -29,6 +29,10 @@ struct Exception {
     expiry_day: i64,
 }
 
+pub fn validate_toml(source: &str) -> Result<(), String> {
+    parse(source, PathBuf::from(".rust-rails.toml")).map(|_| ())
+}
+
 pub fn apply(o: &mut Opts) -> Result<(), String> {
     if !matches!(o.cmd, Cmd::Report | Cmd::Gate | Cmd::Audit | Cmd::Triage) {
         if o.config.is_some() {

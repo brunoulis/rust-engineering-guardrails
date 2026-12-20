@@ -158,3 +158,33 @@ fn compiler_blocker_remains_compiler_evidence_with_unknown_shared_severity() {
     assert_eq!(compiler.str_of("confidence"), "compiler");
     assert_eq!(compiler.get("severity"), Some(&json::Value::Null));
 }
+
+#[test]
+fn incremental_changed_scope_is_incomplete_and_cannot_write_baseline() {
+    let dir = std::env::temp_dir().join(format!("rust-guardrails-export-changed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = Command::new("git").args(["-C", dir.to_str().unwrap(), "init", "--quiet"]).output().unwrap();
+    assert!(init.status.success());
+    let _ = Command::new("git").args(["-C", dir.to_str().unwrap(), "config", "user.email", "t@example.com"]).output().unwrap();
+    let _ = Command::new("git").args(["-C", dir.to_str().unwrap(), "config", "user.name", "T"]).output().unwrap();
+    std::fs::write(dir.join("lib.rs"), "pub fn v() -> u8 { 1 }\n").unwrap();
+    let _ = Command::new("git").args(["-C", dir.to_str().unwrap(), "add", "."]).output().unwrap();
+    let _ = Command::new("git").args(["-C", dir.to_str().unwrap(), "commit", "-m", "init", "--quiet"]).output().unwrap();
+    std::fs::write(dir.join("lib.rs"), "pub fn v() -> u8 { 2 }\n").unwrap();
+
+    let output =
+        Command::new(env!("CARGO_BIN_EXE_rust-guardrails")).args(["report", dir.to_str().unwrap(), "--no-metadata", "--changed", "--format", "guardrails"]).output().unwrap();
+    let baseline = dir.join("baseline.json");
+    let blocked = Command::new(env!("CARGO_BIN_EXE_rust-guardrails"))
+        .args(["report", dir.to_str().unwrap(), "--no-metadata", "--changed", "--write-baseline", baseline.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report = json::parse(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+    assert_eq!(report.str_of("analysisStatus"), "INCOMPLETE");
+    assert_eq!(report.path(&["scope", "complete"]).unwrap().as_bool(), Some(false));
+    assert!(report.path(&["scope", "omissions"]).unwrap().as_array().iter().any(|o| o.str_of("reason").contains("--changed")));
+    assert_eq!(blocked.status.code(), Some(2));
+}

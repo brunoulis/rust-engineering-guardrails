@@ -53,6 +53,64 @@ fn git_files(root: &Path, wanted: &dyn Fn(&Path) -> bool) -> Option<BTreeSet<Str
     Some(selected)
 }
 
+pub fn key_of(path: &str) -> String {
+    key(path)
+}
+
+/// Files changed against `base` (staged, unstaged, renamed, or untracked non-ignored),
+/// normalized relative to `root`. Fails cleanly outside a Git work tree or for an invalid ref.
+/// An unborn `HEAD` (fresh `git init` with no commits) falls back to staged + untracked files.
+pub fn changed_files(root: &Path, base: &str) -> Result<BTreeSet<String>, String> {
+    let probe = Command::new("git")
+        .args(["-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .map_err(|e| format!("cannot run git for --changed: {e}"))?;
+    if !probe.status.success() {
+        return Err(format!("--changed requires a Git work tree: {}", crate::analyzers::first_line(&String::from_utf8_lossy(&probe.stderr))));
+    }
+
+    let rev_ok = Command::new("git")
+        .args(["-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", base])
+        .output()
+        .map_err(|e| format!("cannot run git for --changed: {e}"))?
+        .status
+        .success();
+
+    let mut changed = BTreeSet::new();
+    let collect = |args: &[&str], out: &mut BTreeSet<String>| -> Result<(), String> {
+        let output = Command::new("git").args(["-c", "core.fsmonitor=false"]).arg("-C").arg(root).args(args).output().map_err(|e| format!("cannot run git for --changed: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("git {}: {}", args.join(" "), crate::analyzers::first_line(&String::from_utf8_lossy(&output.stderr))));
+        }
+        let names = String::from_utf8(output.stdout).map_err(|_| "git output contained non-UTF-8 path".to_string())?;
+        for name in names.split('\0').filter(|n| !n.is_empty()) {
+            let norm = name.replace('\\', "/");
+            if !Path::new(&norm).components().all(|c| matches!(c, Component::Normal(_))) {
+                return Err(format!("git path escapes root: {norm}"));
+            }
+            out.insert(key(&norm));
+        }
+        Ok(())
+    };
+
+    if rev_ok {
+        collect(&["diff", "--name-only", "--relative", "-z", base, "--"], &mut changed)?;
+    } else if base == "HEAD" {
+        // Fresh repository with no commits yet: include staged files alongside untracked files.
+        collect(&["ls-files", "--cached", "-z", "--", "."], &mut changed)?;
+    } else {
+        return Err(format!("invalid --changed-base revision: {base}"));
+    }
+    collect(&["ls-files", "--others", "--exclude-standard", "-z", "--", "."], &mut changed)?;
+    Ok(changed)
+}
+
 pub fn discover(root: &Path, exclude: &[String], include_ignored: bool) -> Result<Inventory, String> {
     discover_matching(root, exclude, include_ignored, &selected_file)
 }

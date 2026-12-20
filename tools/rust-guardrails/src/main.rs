@@ -15,8 +15,10 @@ mod baseline;
 mod cli;
 mod config;
 mod discovery;
+mod doctor;
 mod gate;
 mod glob;
+mod init;
 mod json;
 mod legacy;
 mod model;
@@ -72,6 +74,8 @@ fn run() -> Result<i32, String> {
             }
             return project_rules::run(&o);
         }
+        Cmd::Doctor => return doctor::run(&o),
+        Cmd::Init => return init::run(&o),
         Cmd::Topology => topology(&o)?,
         Cmd::Audit | Cmd::Triage => {
             let r = scan::run(&scan_config(&o)?)?;
@@ -82,7 +86,7 @@ fn run() -> Result<i32, String> {
         Cmd::Report => return full_report(&o),
         Cmd::Gate => {
             // Violation checks cover production code only; test code is counted separately.
-            let scan = scan::ScanConfig { include_tests: false, ..scan_config(&o)? };
+            let scan = scan::ScanConfig { include_tests: false, changed_base: None, ..scan_config(&o)? };
             return gate::run(&o, &scan);
         }
     }
@@ -105,6 +109,7 @@ fn scan_config(o: &Opts) -> Result<scan::ScanConfig, String> {
         engine: o.engine,
         include_tests: o.include_tests,
         include_ignored: o.include_ignored,
+        changed_base: o.changed_base.clone(),
     })
 }
 
@@ -245,6 +250,7 @@ fn full_report(o: &Opts) -> Result<i32, String> {
         bench: bench_res,
         plan,
         plan_omitted,
+        incremental_scope: o.changed_base.clone(),
     };
     let out = match o.format() {
         "sarif" => sarif::render(&rep),

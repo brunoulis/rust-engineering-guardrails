@@ -120,3 +120,59 @@ fn git_subdirectory_paths_are_relative_to_the_selected_root() {
     assert_eq!(files(&report), 1.0);
     assert!(report.get("findings").unwrap().as_array().iter().any(|f| f.str_of("file") == "lib.rs"));
 }
+
+#[test]
+fn changed_scans_only_modified_and_untracked_files_and_handles_clean_tree() {
+    let p = Project::new(true);
+    p.git(&["config", "user.email", "test@example.com"]);
+    p.git(&["config", "user.name", "Test"]);
+    p.source("clean.rs");
+    p.source("edited.rs");
+    p.git(&["add", "."]);
+    p.git(&["commit", "-m", "initial", "--quiet"]);
+
+    // Clean tree: 0 files scanned, exit 0.
+    let clean_report = p.report(&["--changed"]);
+    assert_eq!(files(&clean_report), 0.0, "{}", clean_report.to_json());
+    let src_detail = clean_report.get("analyzers").unwrap().as_array().iter().find(|a| a.str_of("name") == "source").unwrap().str_of("detail");
+    assert!(src_detail.contains("incremental scope"), "{src_detail}");
+
+    // Modify one tracked file and add one untracked file.
+    p.write("edited.rs", "pub fn f(v: String) -> String { v.clone() }\npub fn g() {}\n");
+    p.source("new.rs");
+    let report = p.report(&["--changed"]);
+    assert_eq!(files(&report), 2.0, "{}", report.to_json());
+    let found = report.get("findings").unwrap().as_array();
+    assert!(found.iter().any(|f| f.str_of("file") == "edited.rs"));
+    assert!(found.iter().any(|f| f.str_of("file") == "new.rs"));
+    assert!(!found.iter().any(|f| f.str_of("file") == "clean.rs"));
+
+    // Commit and compare against HEAD~1.
+    p.git(&["add", "."]);
+    p.git(&["commit", "-m", "second", "--quiet"]);
+    let rev_report = p.report(&["--changed-base", "HEAD~1"]);
+    assert_eq!(files(&rev_report), 2.0, "{}", rev_report.to_json());
+}
+
+#[test]
+fn changed_handles_unborn_head_and_rejects_invalid_base_or_non_git() {
+    // Unborn HEAD (fresh git init, no commits yet).
+    let fresh = Project::new(true);
+    fresh.source("staged.rs");
+    fresh.source("untracked.rs");
+    fresh.git(&["add", "staged.rs"]);
+    let report = fresh.report(&["--changed"]);
+    assert_eq!(files(&report), 2.0, "{}", report.to_json());
+
+    // Invalid --changed-base revision -> exit 2.
+    let bad = fresh.run_at(&fresh.0, &["--changed-base", "nonexistent-ref-xyz"], false);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid --changed-base"));
+
+    // Non-git directory -> exit 2.
+    let plain = Project::new(false);
+    plain.source("lib.rs");
+    let non_git = plain.run_at(&plain.0, &["--changed"], false);
+    assert_eq!(non_git.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&non_git.stderr).contains("Git work tree"));
+}
