@@ -2,6 +2,12 @@
 
 **With rust-anything:** when the port runs through rust-anything, its `record` (`cases.jsonl`), `diff`, `known-diffs.jsonl` and `gate` replace steps 1–3 and 7 below. Do not hand-write a second golden corpus beside its recording, and never edit `cases.jsonl` or the generated bindings. The area checks below remain review input for `src/port.rs`.
 
+## Tool-governed ports (rust-anything and fast-anything)
+
+In a rust-anything port (a crate with `rust-anything.json`), rust-anything's steps and scope govern: one unit at a time, write only `src/port.rs`, port the behavior as it is, and keep its recording, `known-diffs.jsonl` and approvals. Use this skill for the Rust quality of `port.rs`. Done means both `rust-anything gate <crate>` and `rust-guardrails gate <crate>` pass; ours leaves the generated bindings to rust-anything's gate.
+
+In a fast-anything port (a crate under `.fast/ports/<id>/`), its loop governs: read `TASK.md` and `rust/RULES.md`, write only `src/lib.rs` (Python, Node/TS) or `src/port.rs`, keep function and module names, never edit the recordings or the original function, and enable only after `fast-anything verify <id>` passes. Done means `fast-anything verify <id>` and `rust-guardrails gate .fast/ports/<id>` both pass. To choose: one hot pure function swapped in place, fast-anything; a unit, module, batch or whole app, or intended differences, rust-anything; never both for one function. With both tools in one repository, `rust-guardrails gate .` at its root must pass too: only there do `port-overlap` and `fast-anything-sync` run.
+
 ## Intended differences: `known-diffs.jsonl`
 
 A difference from the original is either a bug in the new code or a decision the user made. Record only the second kind, and only after the user says yes, one line per case beside `Cargo.toml`:
