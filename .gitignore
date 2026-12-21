@@ -11,3 +11,6 @@
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local worktrees
+/.claude/worktrees/

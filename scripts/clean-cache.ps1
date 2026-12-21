@@ -345,3 +345,4 @@ if ($DryRun) {
   $reclaimedMb = [int][math]::Floor($reclaimedBytes / 1MB)
   Write-Host "Done. Reclaimed: ~$reclaimedMb MB | Free disk: $freeMb MB."
 }
+exit 0

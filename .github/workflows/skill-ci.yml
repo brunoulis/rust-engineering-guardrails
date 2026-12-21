@@ -128,6 +128,10 @@ jobs:
             foreach ($e in $errors) { $failed = $true; Write-Host "${script}:$($e.Extent.StartLineNumber): $($e.Message)" }
           }
           if ($failed) { throw 'PowerShell 5.1 cannot parse a shipped script' }
+      - name: Create the project the Windows installer writes to
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path $env:RUNNER_TEMP\rust-rails-ci | Out-Null
       - name: Smoke test Windows installer
         if: runner.os == 'Windows'
         shell: pwsh

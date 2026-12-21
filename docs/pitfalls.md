@@ -54,6 +54,8 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 
 **`run-guardrails.ps1` did not parse in Windows PowerShell 5.1.** It used `1>&2`, a reserved operator, and CI ran the scripts only with PowerShell 7. Check shipped `.ps1` files with the version Windows includes, and run the installed wrapper once after an update.
 
+**CI stayed red for days, and each failure hid the next.** The Windows installer step used a project folder nobody created, so the steps after it never ran and `clean-cache.ps1` shipped without an exit code. Then a local worktree committed as a submodule broke `checkout` in every job. Read the CI result after each push, and when a step has been failing, run the later ones too.
+
 ## Heuristic checks
 
 **The first `recorded-literals` check flagged 90 legitimate strings in this auditor.** It compared every production literal with every string inside a test assertion, so CLI flags, labels and name tables matched. Run a new heuristic check on this repository and on rust-anything's demo fixtures before it ships. Narrow it to the shape of the shortcut it targets (here: values the code returns, and direct arguments of `assert_eq!`), and keep the near miss as a test.
