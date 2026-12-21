@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::analyzers::{cargo, first_line, relativize};
-use crate::cli::Opts;
+use crate::cli::{Opts, TestRunner};
 use crate::discovery::{self, Project};
 use crate::json::{self, obj, Value};
 use crate::scan::{self, ScanConfig, TestCounts};
@@ -203,10 +203,10 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     }
     let stalled = trend.as_ref().is_some_and(|t| t.stalled);
     let limit = if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 5 };
-    let out = if o.format() == "json" {
-        to_json(&checks, &verdict, &baseline_path, baseline_note.is_some(), &notes, stalled, failing)
-    } else {
-        to_text(&checks, &verdict, &notes, limit)
+    let out = match o.format() {
+        "json" => to_json(&checks, &verdict, &baseline_path, baseline_note.is_some(), &notes, stalled, failing),
+        "pr" => to_pr_markdown(&checks, &verdict, &notes, limit),
+        _ => to_text(&checks, &verdict, &notes, limit),
     };
     crate::emit(o, &out)?;
     Ok(i32::from(!failed.is_empty()))
@@ -236,6 +236,41 @@ fn to_text(checks: &[Check], verdict: &str, notes: &[String], limit: usize) -> S
         let _ = writeln!(o, "{note}");
     }
     let _ = writeln!(o, "{verdict}");
+    o
+}
+
+fn to_pr_markdown(checks: &[Check], verdict: &str, notes: &[String], limit: usize) -> String {
+    let md = |s: &str| s.replace('|', "\\|").replace('\n', " ");
+    let badge = if verdict.starts_with("gate: PASS") { "PASS" } else { "FAIL" };
+    let mut o = String::new();
+    let _ = writeln!(o, "### rust-guardrails gate — {badge}\n");
+    let _ = writeln!(o, "| Check | Status | Summary |\n| --- | --- | --- |");
+    for c in checks {
+        let _ = writeln!(o, "| `{}` | {} | {} |", c.id, c.status.as_str(), md(&c.summary));
+    }
+    let failed: Vec<&Check> = checks.iter().filter(|c| c.status == Status::Fail).collect();
+    if !failed.is_empty() {
+        let _ = writeln!(o, "\n#### Action required\n");
+        for c in failed {
+            let _ = writeln!(o, "- **`{}`** — {}", c.id, md(&c.summary));
+            for d in c.details.iter().take(limit) {
+                let _ = writeln!(o, "  - `{}`", d.replace('`', "'").replace('\n', " "));
+            }
+            if c.details.len() > limit {
+                let _ = writeln!(o, "  - _... {} more (`--limit N`)_", c.details.len() - limit);
+            }
+            if let Some(fix) = &c.fix {
+                let _ = writeln!(o, "  - fix: `{}`", fix.replace('`', "'"));
+            }
+        }
+    }
+    if !notes.is_empty() {
+        let _ = writeln!(o, "\n#### Notes\n");
+        for n in notes {
+            let _ = writeln!(o, "- {}", md(n));
+        }
+    }
+    let _ = writeln!(o, "\n`{verdict}`");
     o
 }
 
@@ -269,7 +304,25 @@ fn to_json(checks: &[Check], verdict: &str, baseline_path: &Path, written: bool,
 
 // ---------------------------------------------------------------- cargo checks
 
+fn nextest_available() -> bool {
+    cargo(Path::new(".")).args(["nextest", "--version"]).output().is_ok_and(|o| o.status.success())
+}
+
 fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
+    let use_nextest = if id == "test" {
+        match o.runner {
+            TestRunner::Cargo => false,
+            TestRunner::Nextest => {
+                if !nextest_available() {
+                    return Check::fail(id, "cargo-nextest not installed", vec![], "install cargo-nextest (`cargo install cargo-nextest --locked`) or run with --runner cargo");
+                }
+                true
+            }
+            TestRunner::Auto => nextest_available(),
+        }
+    } else {
+        false
+    };
     let mut details = Vec::new();
     let mut summaries = Vec::new();
     let mut fixes = Vec::new();
@@ -286,16 +339,17 @@ fn cargo_check(id: &'static str, o: &Opts, projects: &[Project]) -> Check {
         }
         let extra = o.cargo_args.join(" ");
         let extra = if extra.is_empty() { extra } else { format!(" {extra}") };
+        let test_fix = if use_nextest { format!("cargo nextest run{manifest} --workspace{extra}") } else { format!("cargo test{manifest} --workspace{extra}") };
         let (outcome, fix) = match id {
             "fmt" => (fmt(&o.root, project), format!("cargo fmt{manifest} --all")),
             "clippy" => (clippy(project, &o.cargo_args, prefix), format!("cargo clippy{manifest} --workspace --all-targets{extra} -- -D warnings")),
-            _ => match test(&o.root, project, &o.cargo_args, o.repeat) {
+            _ => match test(&o.root, project, &o.cargo_args, o.repeat, use_nextest) {
                 Ok(Tested::Skipped(reason)) => {
                     skipped.push(if prefix.is_empty() { reason } else { format!("{}: {reason}", prefix.trim_end_matches('/')) });
                     continue;
                 }
-                Ok(Tested::Ran(summary)) => (Ok(summary), format!("cargo test{manifest} --workspace{extra}")),
-                Err(stop) => (Err(stop), format!("cargo test{manifest} --workspace{extra}")),
+                Ok(Tested::Ran(summary)) => (Ok(summary), test_fix),
+                Err(stop) => (Err(stop), test_fix),
             },
         };
         ran += 1;
@@ -417,14 +471,14 @@ enum Run {
     Skipped(String),
 }
 
-fn test(root: &Path, project: &Project, extra: &[String], repeat: usize) -> Result<Tested, Stop> {
+fn test(root: &Path, project: &Project, extra: &[String], repeat: usize, use_nextest: bool) -> Result<Tested, Stop> {
     let runs = repeat.max(1);
     let mut failures: Vec<Vec<String>> = Vec::new();
     let (mut passed, mut failed) = (0, 0);
     for i in 0..runs {
         // A build failure (or zero tests) stops the repeats and is reported as a single run would.
         // An extension link failure shows on the first run and skips the project's remaining runs.
-        let (p, f, names) = match test_run(root, project, extra)? {
+        let (p, f, names) = match test_run(root, project, extra, use_nextest)? {
             Run::Counts(p, f, names) => (p, f, names),
             Run::Skipped(reason) => return Ok(Tested::Skipped(reason)),
         };
@@ -433,14 +487,15 @@ fn test(root: &Path, project: &Project, extra: &[String], repeat: usize) -> Resu
         }
         failures.push(names);
     }
+    let tag = if use_nextest { " (nextest; doctests not run)" } else { "" };
     if failures.iter().all(Vec::is_empty) {
-        return Ok(Tested::Ran(if runs > 1 { format!("{passed} passed in each of {runs} runs") } else { format!("{passed} passed") }));
+        return Ok(Tested::Ran(if runs > 1 { format!("{passed} passed in each of {runs} runs{tag}") } else { format!("{passed} passed{tag}") }));
     }
     if runs == 1 {
-        return Err((format!("{failed} failed, {passed} passed"), failures.remove(0), None));
+        return Err((format!("{failed} failed, {passed} passed{tag}"), failures.remove(0), None));
     }
     let lines = repeated(&failures, runs);
-    Err((format!("{} test(s) failed across {runs} runs", lines.len()), lines, None))
+    Err((format!("{} test(s) failed across {runs} runs{tag}", lines.len()), lines, None))
 }
 
 const EXTENSION_SKIP: &str = "extension module: cargo test cannot link it here; ";
@@ -560,13 +615,49 @@ fn repeated(runs: &[Vec<String>], n: usize) -> Vec<String> {
         .collect()
 }
 
-/// One `cargo test` run: `(passed, failed, failing tests)`, or the outcome that stops the gate.
-fn test_run(root: &Path, project: &Project, extra: &[String]) -> Result<Run, Stop> {
-    let (ok, stdout, stderr) = command(project, &["test", "--locked", "--workspace", "--no-fail-fast"], extra, &[]).map_err(|e| (e, vec![], None))?;
-    let (passed, failed) = stdout.lines().filter_map(|l| l.strip_prefix("test result: ")).fold((0usize, 0usize), |(p, f), l| {
-        let n = |key: &str| l.split(';').find_map(|part| part.trim().strip_suffix(key)?.trim().rsplit(' ').next()?.parse::<usize>().ok()).unwrap_or(0);
-        (p + n(" passed"), f + n(" failed"))
-    });
+/// Parses `cargo nextest run` summary and FAIL lines from stderr/stdout.
+fn parse_nextest_output(stdout: &str, stderr: &str) -> (usize, usize, Vec<String>) {
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut failures = Vec::new();
+    for line in stderr.lines().chain(stdout.lines()) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Summary [") {
+            if let Some((_, after)) = rest.split_once(':') {
+                for part in after.split(',').map(str::trim) {
+                    if let Some(n) = part.strip_suffix(" passed").and_then(|v| v.trim().parse::<usize>().ok()) {
+                        passed = n;
+                    } else if let Some(n) = part.strip_suffix(" failed").and_then(|v| v.trim().parse::<usize>().ok()) {
+                        failed = n;
+                    }
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("FAIL [") {
+            if let Some((_, name)) = rest.split_once("] ") {
+                let name = name.trim();
+                if !name.is_empty() {
+                    failures.push(name.to_string());
+                }
+            }
+        }
+    }
+    (passed, failed, failures)
+}
+
+/// One `cargo test` or `cargo nextest run` run: `(passed, failed, failing tests)`, or the outcome that stops the gate.
+fn test_run(root: &Path, project: &Project, extra: &[String], use_nextest: bool) -> Result<Run, Stop> {
+    let args: &[&str] = if use_nextest { &["nextest", "run", "--locked", "--workspace", "--no-fail-fast"] } else { &["test", "--locked", "--workspace", "--no-fail-fast"] };
+    let (ok, stdout, stderr) = command(project, args, extra, &[]).map_err(|e| (e, vec![], None))?;
+    let (passed, failed, failures) = if use_nextest {
+        parse_nextest_output(&stdout, &stderr)
+    } else {
+        let (p, f) = stdout.lines().filter_map(|l| l.strip_prefix("test result: ")).fold((0usize, 0usize), |(p, f), l| {
+            let n = |key: &str| l.split(';').find_map(|part| part.trim().strip_suffix(key)?.trim().rsplit(' ').next()?.parse::<usize>().ok()).unwrap_or(0);
+            (p + n(" passed"), f + n(" failed"))
+        });
+        let fails = if ok { vec![] } else { failed_tests(&stdout) };
+        (p, f, fails)
+    };
     let fast_verify = || scan::is_fast_anything_port(&project.root).then(|| tools::fast_port_command(root, &project.root, "verify"));
     if ok {
         if passed == 0 {
@@ -576,7 +667,6 @@ fn test_run(root: &Path, project: &Project, extra: &[String]) -> Result<Run, Sto
         }
         return Ok(Run::Counts(passed, 0, vec![]));
     }
-    let failures = failed_tests(&stdout);
     if failures.is_empty() {
         let proof = skips_as_extension(&project.root).then(|| {
             let fast = fast_verify();
@@ -1228,5 +1318,41 @@ mod tests {
             .status,
             Status::Pass
         );
+    }
+
+    #[test]
+    fn parse_nextest_output_handles_pass_fail_and_zero() {
+        let pass_err = "     Summary [   0.042s] 12 tests run: 12 passed, 1 skipped\n";
+        assert_eq!(parse_nextest_output("", pass_err), (12, 0, vec![]));
+
+        let fail_err = "\
+        FAIL [   0.012s] app::unit tests::bad_math
+        FAIL [   0.018s] app::it tests::timeout
+     Summary [   0.055s] 5 tests run: 3 passed, 2 failed, 1 skipped
+";
+        let (p, f, fails) = parse_nextest_output("", fail_err);
+        assert_eq!((p, f), (3, 2));
+        assert_eq!(fails, vec!["app::unit tests::bad_math", "app::it tests::timeout"]);
+
+        let zero_err = "     Summary [   0.001s] 0 tests run: 0 passed, 0 skipped\n";
+        assert_eq!(parse_nextest_output("", zero_err), (0, 0, vec![]));
+
+        let (p, f, fails) = parse_nextest_output("", "error[E0425]: cannot find value\n");
+        assert_eq!((p, f), (0, 0));
+        assert!(fails.is_empty());
+    }
+
+    #[test]
+    fn gate_pr_markdown_renders_table_action_and_notes() {
+        let checks = vec![Check::pass("fmt", ""), Check::fail("test", "1 failed, 2 passed", vec!["a::bad".into()], "cargo test --workspace")];
+        let notes = vec!["rules: follow rust/RULES.md".into()];
+        let out = to_pr_markdown(&checks, "gate: FAIL (test)", &notes, 5);
+        assert!(out.contains("### rust-guardrails gate — FAIL"));
+        assert!(out.contains("| `fmt` | pass |"));
+        assert!(out.contains("| `test` | FAIL | 1 failed, 2 passed |"));
+        assert!(out.contains("#### Action required"));
+        assert!(out.contains("fix: `cargo test --workspace`"));
+        assert!(out.contains("#### Notes"));
+        assert!(out.contains("`gate: FAIL (test)`"));
     }
 }

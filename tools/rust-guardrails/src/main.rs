@@ -30,6 +30,7 @@ mod scan;
 mod scope;
 mod security;
 mod verification;
+mod watch;
 
 use std::fs;
 use std::process;
@@ -84,6 +85,7 @@ fn run() -> Result<i32, String> {
         }
         Cmd::BenchCompare => return bench_compare(&o),
         Cmd::Report => return full_report(&o),
+        Cmd::Watch => return watch::run(&o, &scan_config(&o)?),
         Cmd::Gate => {
             // Violation checks cover production code only; test code is counted separately.
             let scan = scan::ScanConfig { include_tests: false, changed_base: None, ..scan_config(&o)? };
@@ -257,6 +259,7 @@ fn full_report(o: &Opts) -> Result<i32, String> {
         "guardrails" => rep.to_guardrails_json() + "\n",
         "json" => rep.to_json() + "\n",
         "markdown" | "md" => rep.to_markdown(o.limit),
+        "pr" => rep.to_pr_markdown(if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 10 }, o.fail_on),
         // Agents pay for every line: a shorter default unless --limit is explicit.
         "agent" => rep.to_agent(if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 10 }, o.verbose, o.fail_on),
         _ => rep.to_text(o.limit),

@@ -34,7 +34,7 @@ pub fn validate_toml(source: &str) -> Result<(), String> {
 }
 
 pub fn apply(o: &mut Opts) -> Result<(), String> {
-    if !matches!(o.cmd, Cmd::Report | Cmd::Gate | Cmd::Audit | Cmd::Triage) {
+    if !matches!(o.cmd, Cmd::Report | Cmd::Watch | Cmd::Gate | Cmd::Audit | Cmd::Triage) {
         if o.config.is_some() {
             return Err("--config is supported by report, gate, audit and triage only".into());
         }

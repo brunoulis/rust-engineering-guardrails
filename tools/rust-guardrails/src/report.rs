@@ -686,6 +686,82 @@ impl Report {
         o
     }
 
+    // ------------------------------------------------------------------ pr
+    /// Compact GitHub PR Markdown comment: summary table plus top actionable
+    /// findings grouped by rule and file.
+    pub fn to_pr_markdown(&self, limit: usize, fail_on: Option<Severity>) -> String {
+        use std::cmp::Reverse;
+        let mut o = String::new();
+        let analyzer_failed = self.analyzers.iter().any(|a| matches!(a.status, crate::model::AnalyzerStatus::Failed { .. }));
+        let header_status = match fail_on {
+            Some(threshold) => {
+                if analyzer_failed || self.max_severity().is_some_and(|m| m >= threshold) {
+                    " — FAIL"
+                } else {
+                    " — PASS"
+                }
+            }
+            None => "",
+        };
+        let _ = writeln!(o, "### rust-guardrails report{header_status}\n");
+        let scope = self.incremental_scope.as_deref().map(|b| format!(" · Scope: `changed vs {b}`")).unwrap_or_default();
+        let _ = writeln!(o, "Root: `{}` · Profile: `{}` · Engine: `{}` · Files: {}{scope}\n", self.root, self.profile, self.engine, self.files_scanned);
+        let _ = writeln!(o, "| Check | Status | Detail |\n| --- | --- | --- |");
+        for run in &self.analyzers {
+            let (status, detail) = self.selected_check_status(run);
+            let _ = writeln!(o, "| `{}` | {} | {} |", run.name, status, md(&crate::model::excerpt(detail, 90)));
+        }
+
+        let gating = |i: usize| self.baseline.as_ref().is_none_or(|b| b.is_new[i]) && self.exceptions.get(i).is_none_or(Option::is_none);
+        let mut groups: BTreeMap<(Reverse<Severity>, &str, &str), Vec<&Finding>> = BTreeMap::new();
+        let mut counts: BTreeMap<Reverse<Severity>, usize> = BTreeMap::new();
+        let (mut unlisted_info, mut unlisted_known) = (0usize, 0usize);
+        for (i, f) in self.findings.iter().enumerate() {
+            if !gating(i) {
+                unlisted_known += 1;
+                continue;
+            }
+            *counts.entry(Reverse(f.severity)).or_default() += 1;
+            if f.severity < Severity::Medium {
+                unlisted_info += 1;
+            } else {
+                groups.entry((Reverse(f.severity), f.rule.as_str(), f.file.as_str())).or_default().push(f);
+            }
+        }
+        let listed: Vec<String> = counts.iter().map(|(s, n)| format!("{n} {}", s.0.as_str())).collect();
+        let mut summary = vec![if listed.is_empty() { "none".to_string() } else { listed.join(", ") }];
+        if unlisted_known > 0 {
+            summary.push(format!("{unlisted_known} baseline/exempt"));
+        }
+        if unlisted_info > 0 {
+            summary.push(format!("{unlisted_info} info omitted"));
+        }
+        let _ = writeln!(o, "\n**Findings:** {}\n", summary.join("; "));
+        if !groups.is_empty() {
+            let _ = writeln!(o, "| Severity | Rule | Location | Suggested fix |\n| --- | --- | --- | --- |");
+            for ((severity, rule, file), hits) in groups.iter().take(limit) {
+                let lines: Vec<usize> = hits.iter().map(|f| f.line).collect();
+                let more = if lines.len() > 8 { format!(" (+{})", lines.len() - 8) } else { String::new() };
+                let fix = rules::get(rule).map_or_else(|| hits[0].message.clone(), |r| r.minimal.to_string());
+                let _ = writeln!(o, "| {} | `{rule}` | `{}{more}` | {} |", severity.0.as_str(), md(&loc(file, &lines)), md(&crate::model::excerpt(&fix, 100)));
+            }
+            if groups.len() > limit {
+                let _ = writeln!(o, "\n_... {} more group(s); raise `--limit`._", groups.len() - limit);
+            }
+        }
+        if let Some(threshold) = fail_on {
+            let verdict = if analyzer_failed {
+                "FAIL (an analyzer failed)"
+            } else if self.max_severity().is_some_and(|m| m >= threshold) {
+                "FAIL"
+            } else {
+                "PASS"
+            };
+            let _ = writeln!(o, "\n**Gate (`--fail-on {}`):** {verdict}", threshold.as_str());
+        }
+        o
+    }
+
     // ------------------------------------------------------------------ json
     pub fn to_json(&self) -> String {
         let finding = |(i, f): (usize, &Finding)| {
@@ -930,5 +1006,32 @@ mod tests {
         let findings: Vec<_> = (0..5).map(|i| f("allocation_in_loop", &format!("f{i}.rs"), 1, true)).collect();
         let (plan, omitted) = build_plan(&findings, ".", 3);
         assert_eq!((plan.len(), omitted), (3, 2));
+    }
+
+    #[test]
+    fn pr_markdown_renders_compact_table_and_verdict() {
+        let rep = Report {
+            root: ".".into(),
+            profile: Profile::Service,
+            engine: "ast",
+            files_scanned: 2,
+            lines_scanned: 40,
+            analyzers: vec![AnalyzerRun::ran("source", "ast engine, 2 files")],
+            findings: vec![f("unsafe_without_safety_comment", "src/a.rs", 12, false).msg("unsafe|boom"), f("clone_call", "src/b.rs", 4, false)],
+            baseline: None,
+            exceptions: vec![None, None],
+            project_profile: None,
+            bench: None,
+            plan: vec![],
+            plan_omitted: 0,
+            incremental_scope: Some("HEAD".into()),
+        };
+        let md = rep.to_pr_markdown(5, Some(Severity::Medium));
+        assert!(md.contains("### rust-guardrails report — FAIL"));
+        assert!(md.contains("`changed vs HEAD`"));
+        assert!(md.contains("| `source` | PASS |"));
+        assert!(md.contains("`unsafe_without_safety_comment`"));
+        assert!(md.contains("1 info omitted"));
+        assert!(md.contains("**Gate (`--fail-on medium`):** FAIL"));
     }
 }

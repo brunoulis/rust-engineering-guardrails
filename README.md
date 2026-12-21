@@ -138,6 +138,8 @@ rust-guardrails gate . --repeat 5            # flaky or concurrency fix: 5 clean
 <summary><strong>Gate baseline mechanics, <code>[gate]</code> config & syntactic counting caveats</strong></summary>
 
 - `--cargo-arg ARG` forwards feature flags to Clippy and tests.
+- `--runner cargo|nextest|auto` selects the test runner for `gate` (default `cargo`). Explicit `--runner nextest` fails cleanly with install guidance when `cargo-nextest` is missing; nextest runs unit/integration tests (`doctests` are not run by nextest).
+- `--format pr` renders a compact GitHub PR Markdown comment table for both `report` and `gate`.
 - The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It also stores fixture hashes, the known-diff count, and untested error paths. It is created on the first passing gate and raised on every later pass; a failing gate never lowers it.
 - The committed version (`HEAD`) counts as well: `gate` enforces the stricter of the working copy and `HEAD`, so editing or deleting the working copy has no effect. Intended reductions require a person to commit the lowered or deleted file.
 - The same rules can live in `.rust-rails.toml` under `[gate]` (`write_scope`, `pure`, `fixtures`, `original`, `port`); see [templates/rust-rails.toml](templates/rust-rails.toml).
@@ -177,6 +179,7 @@ Incremental `--changed` / `--changed-base REF` (available on `report`, `audit`, 
 | --- | --- | --- |
 | Text | `--format text` | Human-readable terminal summary |
 | Agent | `--format agent` | Compact output for coding agents: one line per analyzer (`PASS`/`FAIL`/`UNVERIFIED`/`N/A`), top 10 medium+ groups as `sev rule file:lines -> minimal fix` (override with `--limit`), and a `fail-on` verdict. Baseline/exempt items are counted, not listed. `--verbose` adds info findings, evidence, verification recommendations, and limitations. |
+| PR | `--format pr` | Compact GitHub PR Markdown comment table (summary + top actionable groups or gate failures with `fix:` commands) |
 | Markdown | `--format markdown` | Shareable report ready for PRs or docs |
 | JSON | `--format json` | Native report schema 2 with additive context, baseline, and verification fields |
 | SARIF | `--format sarif` | SARIF 2.1.0 for GitHub Code Scanning and CI annotations |
@@ -209,6 +212,7 @@ rust-guardrails explain spawn_in_loop    # playbook for one rule
 rust-guardrails rules .                  # project rules in rust/RULES.md (--add TEXT appends one)
 rust-guardrails doctor .                 # check toolchain, Git, config and baseline readiness
 rust-guardrails init . [--dry-run|--force]  # generate a validated .rust-rails.toml
+rust-guardrails watch . [--changed-base REF] [--interval-ms N] [--once|--max-cycles N]  # incremental delta watcher
 rust-guardrails audit  . --format json   # legacy candidate list (pre-1.0 schema 1 + "engine")
 rust-guardrails triage .                 # legacy per-file inspection queue
 rust-guardrails topology .               # raw cargo metadata --no-deps

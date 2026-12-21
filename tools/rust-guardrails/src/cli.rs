@@ -10,6 +10,7 @@ rust-guardrails — read-only Rust auditor
 
 USAGE:
   rust-guardrails report        [ROOT] [OPTIONS]   unified audit + prioritized refactoring plan
+  rust-guardrails watch         [ROOT] [OPTIONS]   incremental edit-audit loop (deltas only after cycle 1)
   rust-guardrails gate          [ROOT] [OPTIONS]   done-check: fmt, clippy, tests and anti-shortcut rules
   rust-guardrails audit         [ROOT] [OPTIONS]   legacy candidate list (schema 1)
   rust-guardrails triage        [ROOT] [OPTIONS]   legacy per-file inspection queue
@@ -31,7 +32,7 @@ SOURCE OPTIONS (report, gate, audit, triage):
   --engine auto|ast|heuristic   (default auto: ast when compiled in)
   --max-file-lines N (1000)  --max-fn-lines N (80)  --max-fields N (15)  --max-methods N (30)
   --limit N             findings shown per section (default 30)
-  --format FMT          report: text|agent|markdown|json|sarif|guardrails; gate/rules/doctor/init/audit/triage/bench-compare: text|json
+  --format FMT          report: text|agent|markdown|json|sarif|guardrails|pr; gate: text|json|pr; watch: agent|text; rules/doctor/init/audit/triage/bench-compare: text|json
   --verbose             report --format agent: also info findings, evidence and limitations
   --jobs N              cap Cargo build jobs and test threads for report/gate
   --low-memory          set CARGO_INCREMENTAL=0 and default --jobs to 1 for report/gate
@@ -74,6 +75,7 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
           configured pure-modules (#![forbid(unsafe_code)]) and write-scope (changed files) and port-sync (original changed without the port)
   --repeat N            run cargo test N times; a test failing in only some runs is reported as
                         intermittent (default 1)
+  --runner R            test runner for gate: cargo|nextest|auto (default cargo)
   --skip LIST           omit checks: fmt,clippy,test (reported as skip, never as pass)
   --accept-fixture PATH protected file whose change the user approved (repeatable)
   --pure GLOB           module that must forbid unsafe code (repeatable; config gate.pure)
@@ -90,6 +92,12 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
   stalled               printed when 3 changes in a row did not reduce the failing items:
                        stop and show the user what still fails (history: .rust-guardrails/)
 
+WATCH (watch [ROOT] [OPTIONS]):
+  --changed-base REF    Git revision to diff against (default HEAD; falls back to full scan outside Git)
+  --interval-ms N       poll interval in milliseconds (default 1000, >= 100)
+  --once                run one cycle and exit
+  --max-cycles N        stop after N cycles (>= 1)
+
 RULES (shared with rust-anything: one `- rule` bullet per line in REPO/rust/RULES.md):
   rules [ROOT]          print the project rules; agents follow every one
   --add TEXT            append a rule (repeatable; existing rules are not duplicated)
@@ -99,8 +107,27 @@ RULES (shared with rust-anything: one `- rule` bullet per line in REPO/rust/RULE
 sources; `gate` writes only in ROOT/.rust-guardrails/ and `rules --add` only REPO/rust/RULES.md.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestRunner {
+    Cargo,
+    Nextest,
+    Auto,
+}
+
+impl TestRunner {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "cargo" => Some(TestRunner::Cargo),
+            "nextest" => Some(TestRunner::Nextest),
+            "auto" => Some(TestRunner::Auto),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Report,
+    Watch,
     Gate,
     Audit,
     Triage,
@@ -160,6 +187,14 @@ pub struct Opts {
     pub skip: Vec<String>,
     /// gate: how many times `cargo test` runs (intermittent failures).
     pub repeat: usize,
+    /// gate: test runner (`cargo`, `nextest`, or `auto`).
+    pub runner: TestRunner,
+    /// watch: poll interval in milliseconds.
+    pub interval_ms: u64,
+    /// watch: run one cycle and exit.
+    pub once: bool,
+    /// watch: stop after N cycles.
+    pub max_cycles: Option<usize>,
     pub cargo_args: Vec<String>,
     pub gate_baseline: Option<PathBuf>,
     pub add_rules: Vec<String>,
@@ -227,6 +262,10 @@ impl Opts {
             low_memory: false,
             skip: vec![],
             repeat: 1,
+            runner: TestRunner::Cargo,
+            interval_ms: 1000,
+            once: false,
+            max_cycles: None,
             cargo_args: vec![],
             gate_baseline: None,
             add_rules: vec![],
@@ -253,6 +292,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
         None | Some("help" | "--help" | "-h") => return Ok(Opts::new(Cmd::Help)),
         Some("--version" | "-V" | "version") => return Ok(Opts::new(Cmd::Version)),
         Some("report") => Cmd::Report,
+        Some("watch") => Cmd::Watch,
         Some("gate") => Cmd::Gate,
         Some("audit") => Cmd::Audit,
         Some("triage") => Cmd::Triage,
@@ -346,6 +386,19 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
                 let v = next(&mut args, &a)?;
                 o.repeat = v.parse::<usize>().ok().filter(|n| *n >= 1).ok_or("--repeat needs a positive number")?;
             }
+            "--runner" => {
+                let v = next(&mut args, &a)?;
+                o.runner = TestRunner::parse(&v).ok_or(format!("invalid --runner: {v} (allowed: cargo, nextest, auto)"))?;
+            }
+            "--interval-ms" => {
+                let v = next(&mut args, &a)?;
+                o.interval_ms = v.parse::<u64>().ok().filter(|n| *n >= 100).ok_or("--interval-ms needs an integer >= 100")?;
+            }
+            "--once" => o.once = true,
+            "--max-cycles" => {
+                let v = next(&mut args, &a)?;
+                o.max_cycles = Some(v.parse::<usize>().ok().filter(|n| *n >= 1).ok_or("--max-cycles needs a positive number")?);
+            }
             "--skip" => {
                 for s in next(&mut args, &a)?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     if !crate::gate::SKIPPABLE.contains(&s) {
@@ -391,8 +444,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
 
 fn validate(o: &Opts) -> Result<(), String> {
     let formats: &[&str] = match o.cmd {
-        Cmd::Report => &["text", "agent", "markdown", "md", "json", "sarif", "guardrails"],
-        Cmd::Gate | Cmd::Rules | Cmd::Doctor | Cmd::Init | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
+        Cmd::Report => &["text", "agent", "markdown", "md", "json", "sarif", "guardrails", "pr"],
+        Cmd::Gate => &["text", "json", "pr"],
+        Cmd::Watch => &["text", "agent"],
+        Cmd::Rules | Cmd::Doctor | Cmd::Init | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],
         _ => &["text"],
     };
     if !formats.contains(&o.format()) {
@@ -417,11 +472,17 @@ fn validate(o: &Opts) -> Result<(), String> {
     if o.cmd != Cmd::Gate && gate_only {
         return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --write-scope, --original, --port, --pure, --base and --accept-fixture are only supported by gate".into());
     }
+    if o.cmd != Cmd::Gate && o.explicit.iter().any(|f| f == "--runner") {
+        return Err("--runner is only supported by gate".into());
+    }
+    if o.cmd != Cmd::Watch && (o.once || o.max_cycles.is_some() || o.explicit.iter().any(|f| f == "--interval-ms")) {
+        return Err("--interval-ms, --once and --max-cycles are only supported by watch".into());
+    }
     if o.cmd != Cmd::Report && o.cmd != Cmd::Gate && (o.jobs.is_some() || o.low_memory) {
         return Err("--jobs and --low-memory are only supported by report and gate".into());
     }
-    if !matches!(o.cmd, Cmd::Report | Cmd::Audit | Cmd::Triage) && o.changed_base.is_some() {
-        return Err("--changed and --changed-base are only supported by report, audit and triage".into());
+    if !matches!(o.cmd, Cmd::Report | Cmd::Audit | Cmd::Triage | Cmd::Watch) && o.changed_base.is_some() {
+        return Err("--changed and --changed-base are only supported by report, watch, audit and triage".into());
     }
     if o.changed_base.is_some() && o.write_baseline.is_some() {
         return Err("cannot combine --changed/--changed-base with --write-baseline".into());
@@ -528,5 +589,30 @@ mod tests {
         assert_eq!(init.profile, Profile::Library);
         assert_eq!(p("doctor . --force").unwrap_err(), "--force and --dry-run are only supported by init");
         assert_eq!(p("report . --dry-run").unwrap_err(), "--force and --dry-run are only supported by init");
+    }
+
+    #[test]
+    fn runner_pr_format_and_watch_parse_and_validate() {
+        assert_eq!(p("gate . --runner cargo").unwrap().runner, TestRunner::Cargo);
+        assert_eq!(p("gate . --runner nextest").unwrap().runner, TestRunner::Nextest);
+        assert_eq!(p("gate . --runner auto").unwrap().runner, TestRunner::Auto);
+        assert_eq!(p("gate . --format pr").unwrap().format(), "pr");
+        assert_eq!(p("report . --format pr").unwrap().format(), "pr");
+        assert_eq!(p("gate . --runner bogus").unwrap_err(), "invalid --runner: bogus (allowed: cargo, nextest, auto)");
+        assert_eq!(p("report . --runner cargo").unwrap_err(), "--runner is only supported by gate");
+
+        let w = p("watch . --changed-base main --interval-ms 250 --once --max-cycles 2 --format agent").unwrap();
+        assert_eq!(w.cmd, Cmd::Watch);
+        assert_eq!(w.changed_base.as_deref(), Some("main"));
+        assert_eq!(w.interval_ms, 250);
+        assert!(w.once);
+        assert_eq!(w.max_cycles, Some(2));
+        assert_eq!(w.format(), "agent");
+        assert_eq!(p("watch . --format json").unwrap_err(), "invalid --format for this command: json (allowed: text, agent)");
+        assert_eq!(p("watch . --interval-ms 50").unwrap_err(), "--interval-ms needs an integer >= 100");
+        assert_eq!(p("watch . --max-cycles 0").unwrap_err(), "--max-cycles needs a positive number");
+        assert_eq!(p("report . --once").unwrap_err(), "--interval-ms, --once and --max-cycles are only supported by watch");
+        assert_eq!(p("report . --interval-ms 200").unwrap_err(), "--interval-ms, --once and --max-cycles are only supported by watch");
+        assert_eq!(p("report . --max-cycles 1").unwrap_err(), "--interval-ms, --once and --max-cycles are only supported by watch");
     }
 }
