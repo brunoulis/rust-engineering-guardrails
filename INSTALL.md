@@ -1,6 +1,6 @@
 # Install Rust Engineering Guardrails
 
-Install only the language skill needed by the project. This repository distributes a portable, lightweight skill folder (~500 KB before compiling the optional binary) with supporting resources; native plugin manifests, lifecycle hooks and persistent mode switches are not supplied.
+Install only the language skill needed by the project. This repository distributes a portable, lightweight skill folder (~500 KB before compiling the optional binary) with supporting resources; native plugin manifests and persistent mode switches are not supplied, and the one lifecycle hook ([Claude Code Stop hook](#optional-claude-code-stop-hook)) is opt-in.
 
 ## Quick start: one-command universal install
 
@@ -147,6 +147,22 @@ The instructions need no Rust toolchain. The optional auditor currently declares
 cargo build --manifest-path tools/rust-guardrails/Cargo.toml --locked --release
 cargo test --manifest-path tools/rust-guardrails/Cargo.toml --locked
 ```
+
+## Optional Claude Code Stop hook
+
+Instructions can be skipped; a hook cannot. With this one, when Claude is about to finish and Rust files differ from `HEAD` without a full `gate` pass on exactly that source, Claude is asked to run the gate. The hook itself only reads Git and the gate's history. It never builds or runs project code.
+
+Build the binary (`install.sh --with-tool`, or any first run of `scripts/run-guardrails.sh`), then print the settings for it:
+
+```sh
+<skill>/bin/rust-guardrails stop-hook --settings
+```
+
+Merge the printed `hooks` entry into the project's `.claude/settings.local.json`, or into `~/.claude/settings.json` for every project. The path is absolute and specific to this machine, so do not commit it. Check it with `/hooks`; delete the entry to turn it off.
+
+It asks once per state of the source, and stays silent while Claude continues because of a Stop hook, plans, or waits for background work, and after the gate reports `stalled:`. It does not see changes that are already committed. It is not in the `SKILL.md` frontmatter because `hooks` is a Claude Code field outside the [Agent Skills](https://agentskills.io/specification) standard, and uploads to claude.ai reject such fields.
+
+For Rust navigation and diagnostics in Claude Code, the official [`rust-analyzer-lsp`](https://code.claude.com/docs/en/plugins/code-intelligence) plugin works alongside this skill.
 
 ## Optional project routing and maintenance
 

@@ -14,6 +14,12 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 
 **The gate failed on code the agent may not edit.** It flagged rust-anything's generated `pyconv.rs`. Before adding a gate check, run it on generated and vendored code too. Skip only files a manifest identifies as generated, and keep a counterexample with another manifest.
 
+**Agents skipped the bundled gate because it was not on PATH.** `SKILL.md` said "when `rust-guardrails` is available", and three of three test agents looked on PATH, found nothing and reported it as not applicable. Give the exact command for a tool the skill ships, and test the instructions with an agent that has only the skill.
+
+**The skill installed inside a project was gated as project code.** Its own auditor and examples counted as 36 of 37 production files and failed `unsafe-docs`. Test the gate in a project that contains a project-level install.
+
+**`CARGO_TERM_QUIET=true`, which `SKILL.md` itself suggests, blinded the gate.** Failing tests came out as "build or test harness failed", without names. Set every variable that changes the output you parse when you start the child process.
+
 ## Precision
 
 **A `SAFETY:` inside a string counted as a comment.** Protect literal spans (raw strings and literals in macros included) before looking for comments.
@@ -33,6 +39,8 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 **A test looked for a check by its id anywhere in the output,** and a note line mentioning the id (or a temp path containing it) satisfied or broke it. Match the check line itself (`<status>  <id>`).
 
 **Reading another tool's state without its own rules made every enabled port look stale.** fast-anything's staleness check ignores its own blocks inside an enabled function, so a plain text search flagged them all. Mirror the tool's normalization and name the source function it mirrors.
+
+**`error-tests` saw only `Err(..)`, so a crate whose errors came from `ok_or_else` reported 0 error paths.** Teaching a baselined check to see more would then have failed every project with a committed baseline. Give the new hits their own signal and record the detection version: accept only what the old version could not see, once, even while `HEAD` still holds the old baseline.
 
 ## Editing and history
 

@@ -25,6 +25,8 @@ use crate::scan::{self, ScanConfig, TestCounts};
 mod integrity;
 mod tools;
 
+use integrity::UntestedErrors;
+
 /// Printed when the gate root is a fast-anything port or a rust-anything bridge crate.
 const CROSS_TOOL_NOTE: &str =
     "cross-tool: port-overlap and fast-anything-sync do not run inside a port crate; when rust-anything and fast-anything are both used, `rust-guardrails gate <repository root>` must pass too";
@@ -78,6 +80,8 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     // The committed version counts too, so editing or deleting the working copy cannot lower
     // what the gate requires; accepting less means committing a changed baseline.
     let previous = Baseline::merge(Baseline::read(&baseline_path)?, Baseline::read_head(&baseline_path));
+    // Before the checks: an edit made while they run is not covered by their result.
+    let sources = source_hash(&o.root, &scan_config.exclude, scan_config.include_ignored);
     let scan_res = scan::run(scan_config)?;
     let projects = discovery::projects(&o.root, &scan_res.cargo_manifests)?;
     let mut checks = Vec::new();
@@ -160,7 +164,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
                 rated: counts.keys().cloned().collect(),
                 known_diffs: known_total,
                 fixtures: Some(fixtures.clone()),
-                untested_errors: untested_errors.clone(),
+                untested_errors: untested_errors.clone().map(|u| UntestedErrors::new(u, integrity::ERROR_DETECTION)),
             };
             if previous.as_ref() != Some(&next) {
                 next.write(&baseline_path)?;
@@ -179,7 +183,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     // is progress even when the same checks still fail.
     let failing: usize = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.details.len().max(1)).sum();
     let attempted: Vec<&str> = checks.iter().filter(|c| c.status != Status::Skip).map(|c| c.id).collect();
-    let trend = track(o, scan_config, &attempted.join(","), failing);
+    let trend = track(o, scan_config, sources, &attempted.join(","), failing, &verdict, &skipped.join(", "));
     let mut notes: Vec<String> = crate::project_rules::reminder(&o.root).into_iter().collect();
     notes.extend(baseline_note.clone());
     // Inside one tool's crate the other tool's state is out of sight, so those checks never appear.
@@ -391,7 +395,8 @@ type Stop = (String, Vec<String>, Option<String>);
 
 fn command(project: &Project, args: &[&str], extra: &[String], tail: &[&str]) -> Result<(bool, String, String), String> {
     let mut c: Command = cargo(&project.root);
-    c.env("CARGO_TERM_COLOR", "never").args(args).args(extra).args(tail);
+    // The parsers below read the lines a quiet Cargo leaves out.
+    c.env("CARGO_TERM_COLOR", "never").env("CARGO_TERM_QUIET", "false").args(args).args(extra).args(tail);
     let out = c.output().map_err(|e| format!("cannot run cargo {}: {e}", args.first().copied().unwrap_or("")))?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
@@ -932,40 +937,100 @@ struct Trend {
     best_before: usize,
 }
 
-/// Records this run when the selected sources changed since the previous one and returns
-/// the trend. Rerunning the gate on unchanged code is not another attempt, runs with a
-/// different set of executed checks are not compared, and a passing gate clears the history.
-fn track(o: &Opts, c: &ScanConfig, checks: &str, failing: usize) -> Option<Trend> {
-    let dir = o.root.join(".rust-guardrails");
-    let path = dir.join(HISTORY);
-    if failing == 0 {
-        let _ = std::fs::remove_file(&path);
-        return None;
+/// The last gate run on exactly the current source, for `stop-hook`.
+pub struct LastRun {
+    pub verdict: String,
+    pub stalled: bool,
+    skipped: String,
+}
+
+impl LastRun {
+    pub fn is_full_pass(&self) -> bool {
+        self.verdict.starts_with("gate: PASS") && self.skipped.is_empty()
     }
-    let sources = source_hash(o, c)?;
-    let mut runs: Vec<(String, usize)> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| json::parse(l).ok())
-        .filter(|v| v.str_of("checks") == checks)
-        .filter_map(|v| Some((v.str_of("sources").to_string(), v.get("failing")?.as_f64()? as usize)))
-        .collect();
+}
+
+fn history(root: &Path) -> Vec<Value> {
+    std::fs::read_to_string(root.join(".rust-guardrails").join(HISTORY)).unwrap_or_default().lines().filter_map(|l| json::parse(l).ok()).collect()
+}
+
+/// `None` when no run is recorded at `root` or its sources changed since. The scope options
+/// of that run are recorded with it, so the comparison covers the same files.
+pub fn last_run(root: &Path) -> Option<LastRun> {
+    let last = history(root).into_iter().find_map(|v| v.get("last").cloned())?;
+    let exclude: Vec<String> = last.get("exclude")?.as_array().iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    let include_ignored = last.get("include_ignored").and_then(Value::as_bool) == Some(true);
+    (source_hash(root, &exclude, include_ignored)? == last.str_of("sources")).then(|| LastRun {
+        verdict: last.str_of("verdict").into(),
+        stalled: last.get("stalled").and_then(Value::as_bool) == Some(true),
+        skipped: last.str_of("skipped").into(),
+    })
+}
+
+/// True the first time `stop-hook` asks about the current source under `root`. When that
+/// cannot be recorded it is false: an unrecorded question would come back every turn.
+pub fn ask_once(root: &Path) -> bool {
+    let Some(sources) = source_hash(root, &[], false) else { return false };
+    let mut lines = history(root);
+    if lines.iter().any(|v| v.str_of("asked") == sources) {
+        return false;
+    }
+    lines.retain(|v| v.get("asked").is_none());
+    lines.push(obj([("asked", sources.into())]));
+    write_history(root, &lines)
+}
+
+fn write_history(root: &Path, lines: &[Value]) -> bool {
+    let dir = root.join(".rust-guardrails");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        let _ = std::fs::write(&ignore, format!("# Local rust-guardrails gate history; the baseline next to it is committed.\n{HISTORY}\n"));
+    }
+    std::fs::write(dir.join(HISTORY), lines.iter().map(|v| v.to_json() + "\n").collect::<String>()).is_ok()
+}
+
+/// Records this run and, for a failing one, returns the trend. Rerunning the gate on
+/// unchanged code is not another attempt, runs with a different set of executed checks are
+/// not compared, and a passing gate clears the attempts.
+fn track(o: &Opts, c: &ScanConfig, sources: Option<String>, checks: &str, failing: usize, verdict: &str, skipped: &str) -> Option<Trend> {
+    let old = history(&o.root);
+    let Some(sources) = sources else {
+        if failing == 0 {
+            let _ = std::fs::remove_file(o.root.join(".rust-guardrails").join(HISTORY));
+        }
+        return None;
+    };
+    let (runs, trend) = if failing == 0 { (vec![], None) } else { attempts(&old, checks, &sources, failing) };
+    let last = obj([
+        ("verdict", verdict.into()),
+        ("skipped", skipped.into()),
+        ("stalled", trend.as_ref().is_some_and(|t| t.stalled).into()),
+        ("sources", sources.into()),
+        ("exclude", Value::Arr(c.exclude.iter().map(|e| e.as_str().into()).collect())),
+        ("include_ignored", c.include_ignored.into()),
+    ]);
+    let mut lines: Vec<Value> = runs.iter().map(|(s, f)| obj([("checks", checks.into()), ("sources", s.as_str().into()), ("failing", (*f).into())])).collect();
+    lines.push(obj([("last", last)]));
+    lines.extend(old.into_iter().filter(|v| v.get("asked").is_some()));
+    // History is a convenience: failing to write it must not change the gate's verdict.
+    write_history(&o.root, &lines);
+    trend
+}
+
+fn attempts(old: &[Value], checks: &str, sources: &str, failing: usize) -> (Vec<(String, usize)>, Option<Trend>) {
+    let mut runs: Vec<(String, usize)> =
+        old.iter().filter(|v| v.str_of("checks") == checks).filter_map(|v| Some((v.str_of("sources").to_string(), v.get("failing")?.as_f64()? as usize))).collect();
     match runs.last_mut() {
         Some(last) if last.0 == sources => last.1 = failing,
-        _ => runs.push((sources, failing)),
+        _ => runs.push((sources.to_string(), failing)),
     }
     let keep = runs.len().saturating_sub(10);
     runs.drain(..keep);
-    let text: String = runs.iter().map(|(s, f)| obj([("checks", checks.into()), ("sources", s.as_str().into()), ("failing", (*f).into())]).to_json() + "\n").collect();
-    // History is a convenience: failing to write it must not change the gate's verdict.
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() {
-            let _ = std::fs::write(&ignore, format!("# Local rust-guardrails gate history; the baseline next to it is committed.\n{HISTORY}\n"));
-        }
-        let _ = std::fs::write(&path, text);
-    }
-    Some(stall_trend(&runs.iter().map(|r| r.1).collect::<Vec<_>>()))
+    let trend = stall_trend(&runs.iter().map(|r| r.1).collect::<Vec<_>>());
+    (runs, Some(trend))
 }
 
 fn stall_trend(failing: &[usize]) -> Trend {
@@ -977,8 +1042,8 @@ fn stall_trend(failing: &[usize]) -> Trend {
 
 /// FNV-1a over the selected sources and manifests, paths included, so any edit, rename or
 /// new file is a new attempt.
-fn source_hash(o: &Opts, c: &ScanConfig) -> Option<String> {
-    let inventory = crate::scope::discover(&c.root, &c.exclude, c.include_ignored).ok()?;
+fn source_hash(root: &Path, exclude: &[String], include_ignored: bool) -> Option<String> {
+    let inventory = crate::scope::discover(root, exclude, include_ignored).ok()?;
     let mut files: Vec<&std::path::PathBuf> = inventory.files.iter().collect();
     files.sort();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -988,8 +1053,8 @@ fn source_hash(o: &Opts, c: &ScanConfig) -> Option<String> {
         }
     };
     for path in files {
-        let rel = path.strip_prefix(&o.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-        if crate::glob::any(&c.exclude, &rel) {
+        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        if crate::glob::any(exclude, &rel) {
             continue;
         }
         feed(rel.as_bytes());
@@ -1008,9 +1073,9 @@ struct Baseline {
     known_diffs: Option<usize>,
     /// Hashes of the protected fixtures and snapshots; `None` in older baselines.
     fixtures: Option<BTreeMap<String, String>>,
-    /// Error paths no test named at the last passing gate (`file|key`); `None` in older
-    /// baselines, where every current one is accepted once.
-    untested_errors: Option<BTreeSet<String>>,
+    /// Error paths no test named at the last passing gate; `None` in older baselines, where
+    /// every current one is accepted once.
+    untested_errors: Option<UntestedErrors>,
 }
 
 impl Baseline {
@@ -1058,8 +1123,11 @@ impl Baseline {
         if let Some(hf) = h.fixtures {
             w.fixtures.get_or_insert_with(BTreeMap::new).extend(hf);
         }
-        if h.untested_errors.is_some() {
-            w.untested_errors = h.untested_errors;
+        if let Some(he) = h.untested_errors {
+            // A committed baseline that predates combinator detection says nothing about them;
+            // the working copy then decides, so they are accepted once and not until a commit.
+            let combinators = he.combinators.or(w.untested_errors.and_then(|we| we.combinators));
+            w.untested_errors = Some(UntestedErrors { direct: he.direct, combinators });
         }
         w.known_diffs = w.known_diffs.or(h.known_diffs);
         Some(w)
@@ -1090,9 +1158,14 @@ impl Baseline {
             }
             _ => None,
         };
+        let detection = match v.get("error_detection") {
+            None => 1,
+            Some(n) => count(n).ok_or("error_detection: expected a whole number")?,
+        };
         let untested_errors = match v.get("untested_errors") {
             Some(Value::Arr(items)) => {
-                Some(items.iter().map(|i| i.as_str().map(String::from).ok_or("untested_errors: expected strings".to_string())).collect::<Result<_, String>>()?)
+                let untested = items.iter().map(|i| i.as_str().map(String::from).ok_or("untested_errors: expected strings".to_string())).collect::<Result<_, String>>()?;
+                Some(UntestedErrors::new(untested, detection))
             }
             _ => None,
         };
@@ -1120,7 +1193,8 @@ impl Baseline {
             ("files", obj(self.files.iter().map(|(f, n)| (f.as_str(), counts(n, self.rated.contains(f)))))),
             ("known_diffs", self.known_diffs.map_or(Value::Null, Value::from)),
             ("fixtures", self.fixtures.as_ref().map_or(Value::Null, |f| obj(f.iter().map(|(k, h)| (k.as_str(), h.as_str().into()))))),
-            ("untested_errors", self.untested_errors.as_ref().map_or(Value::Null, |u| Value::Arr(u.iter().map(|s| s.as_str().into()).collect()))),
+            ("error_detection", integrity::ERROR_DETECTION.into()),
+            ("untested_errors", self.untested_errors.as_ref().map_or(Value::Null, |u| Value::Arr(u.direct.iter().map(|s| s.as_str().into()).collect()))),
         ]);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;

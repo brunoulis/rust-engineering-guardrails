@@ -175,24 +175,53 @@ pub fn literals_check(hits: &[GateHit], expected: &Expectations) -> Check {
 
 // ---------------------------------------------------------------- error paths
 
+/// What the scan detects as an error path; recorded in the gate baseline as `error_detection`.
+/// Without it a baseline knows only `Err(..)`, `bail!` and `anyhow!`; 2 added `ok_or`,
+/// `ok_or_else` and `map_err`. Detecting more needs a new number and a new accepted set, or
+/// every project with a committed baseline fails after an upgrade.
+pub const ERROR_DETECTION: usize = 2;
+
+/// Error paths (`file|key`) no test named at the last passing gate: accepted debt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntestedErrors {
+    /// Accepted for `Err(..)`, `bail!` and `anyhow!`.
+    pub direct: BTreeSet<String>,
+    /// Accepted for combinators; `None` when the baseline predates their detection, and then
+    /// every current one is accepted once.
+    pub combinators: Option<BTreeSet<String>>,
+}
+
+impl UntestedErrors {
+    /// The set of a baseline with this detection version (combinators since 2, whatever the
+    /// current `ERROR_DETECTION` is). Both kinds share one recorded
+    /// set, so rewriting an `Err(..)` as a combinator, or back, is not a new error.
+    pub fn new(untested: BTreeSet<String>, detection: usize) -> Self {
+        UntestedErrors { combinators: (detection >= 2).then(|| untested.clone()), direct: untested }
+    }
+}
+
 /// Each error the code can return must be named by some test: its variant, or a string that
 /// matches its message. Error paths untested at the last passing gate are accepted debt; only
 /// new ones fail. Returns the check and the untested set to record.
-pub fn error_tests_check(hits: &[GateHit], expected: &Expectations, accepted: Option<&BTreeSet<String>>) -> (Check, BTreeSet<String>) {
+pub fn error_tests_check(hits: &[GateHit], expected: &Expectations, accepted: Option<&UntestedErrors>) -> (Check, BTreeSet<String>) {
     let tested = |key: &str| match key.split_once(':') {
         Some(("variant", name)) => expected.idents.contains(name),
         Some(("message", prefix)) => expected.strings.iter().any(|s| s.trim().chars().count() >= 4 && (prefix.contains(s.trim()) || s.contains(prefix))),
         _ => true,
     };
-    let paths: Vec<&GateHit> = hits.iter().filter(|h| h.check == "error-path").collect();
+    let paths: Vec<&GateHit> = hits.iter().filter(|h| matches!(h.check, "error-path" | "error-path-combinator")).collect();
     let mut untested = BTreeSet::new();
     let mut new = Vec::new();
+    let mut newly_detected = Vec::new();
     for h in &paths {
         if tested(&h.key) {
             continue;
         }
         let id = format!("{}|{}", h.file, h.key);
-        if accepted.is_some_and(|a| !a.contains(&id)) {
+        let recorded = accepted.is_none_or(|a| a.direct.contains(&id) || (h.check == "error-path-combinator" && a.combinators.as_ref().is_some_and(|c| c.contains(&id))));
+        if !recorded && h.check == "error-path-combinator" && accepted.is_some_and(|a| a.combinators.is_none()) {
+            newly_detected.push(format!("{}:{} {}", h.file, h.line, h.detail));
+        } else if !recorded {
             let why = match h.key.split_once(':') {
                 Some(("variant", name)) => format!("no test names `{name}`"),
                 _ => "no test string matches the message".to_string(),
@@ -203,10 +232,16 @@ pub fn error_tests_check(hits: &[GateHit], expected: &Expectations, accepted: Op
     }
     let check = if new.is_empty() {
         let note = match accepted {
-            None if !untested.is_empty() => " (recorded as existing debt on this first gate)",
-            _ => "",
+            None if !untested.is_empty() => " (recorded as existing debt on this first gate)".to_string(),
+            _ if !newly_detected.is_empty() => {
+                format!(" ({} newly detected, recorded as existing debt: the baseline predates `ok_or`/`ok_or_else`/`map_err` detection)", newly_detected.len())
+            }
+            _ => String::new(),
         };
-        Check::pass("error-tests", format!("{} error path(s), {} without a test{note}", paths.len(), untested.len()))
+        let mut check = Check::pass("error-tests", format!("{} error path(s), {} without a test{note}", paths.len(), untested.len()));
+        // Listed for review: a new untested error in the same run is accepted with the old ones.
+        check.details = newly_detected;
+        check
     } else {
         Check::fail(
             "error-tests",
@@ -403,9 +438,22 @@ mod tests {
         let (first, untested) = error_tests_check(&hits, &e, None);
         assert_eq!(first.summary, "3 error path(s), 1 without a test (recorded as existing debt on this first gate)");
         assert_eq!(untested.iter().collect::<Vec<_>>(), ["src/a.rs|variant:Range"]);
-        let (later, _) = error_tests_check(&hits, &e, Some(&BTreeSet::new()));
+        let (later, _) = error_tests_check(&hits, &e, Some(&UntestedErrors::new(BTreeSet::new(), ERROR_DETECTION)));
         assert_eq!(later.details, ["src/a.rs:4 <variant:Range>: no test names `Range`"]);
-        assert_eq!(error_tests_check(&hits, &e, Some(&untested)).0.status, super::super::Status::Pass);
+        assert_eq!(error_tests_check(&hits, &e, Some(&UntestedErrors::new(untested, ERROR_DETECTION))).0.status, super::super::Status::Pass);
+    }
+
+    #[test]
+    fn a_baseline_knows_combinator_errors_from_detection_2_on() {
+        let set = BTreeSet::from(["src/a.rs|variant:Range".to_string()]);
+        assert_eq!(UntestedErrors::new(set.clone(), 1).combinators, None);
+        for detection in [2, 3] {
+            assert_eq!(UntestedErrors::new(set.clone(), detection).combinators, Some(set.clone()));
+        }
+        // Accepted once for the combinator, never for an `Err(..)` the old version could see.
+        let old = UntestedErrors::new(BTreeSet::new(), 1);
+        let new = |check| error_tests_check(&[hit(check, "src/a.rs", 4, "variant:Range")], &Expectations::default(), Some(&old)).0;
+        assert_eq!((new("error-path-combinator").status, new("error-path").status), (super::super::Status::Pass, super::super::Status::Fail));
     }
 
     #[test]

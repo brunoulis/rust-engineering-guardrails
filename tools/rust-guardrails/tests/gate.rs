@@ -362,12 +362,14 @@ fn three_changes_that_do_not_reduce_failures_stall_the_gate() {
     let history = p.0.join(".rust-guardrails").join("gate-history.jsonl");
     assert!(history.is_file());
     assert_eq!(std::fs::read_to_string(p.0.join(".rust-guardrails").join(".gitignore")).unwrap().lines().last(), Some("gate-history.jsonl"));
-    // Progress clears the stall; a pass clears the history.
+    // Progress clears the stall; a pass clears the attempts.
     p.write("src/lib.rs", "pub fn parse(s: &str) -> Result<u8, String> {\n    Ok(s.parse().unwrap())\n}\n");
     assert!(!stdout(&p.gate(&[])).contains("stalled:"));
     p.write("src/lib.rs", CLEAN_LIB);
     assert_eq!(p.gate(&[]).status.code(), Some(0));
-    assert!(!history.exists());
+    let left = std::fs::read_to_string(&history).unwrap();
+    assert_eq!(left.lines().count(), 1, "only the last result remains: {left}");
+    assert!(left.starts_with("{\"last\":{\"verdict\":\"gate: PASS"), "{left}");
 }
 
 // ---------------------------------------------------------------- known differences
@@ -466,7 +468,7 @@ fn new_error_paths_need_a_test_that_names_them() {
     p.write("src/lib.rs", &lib(""));
     p.write("tests/it.rs", "#[test]\nfn empty() {\n    assert!(matches!(demo::level(\"\"), Err(demo::E::Empty)));\n}\n");
     let first = stdout(&p.gate(&[]));
-    assert!(first.contains("pass  error-tests        2 error path(s), 1 without a test (recorded as existing debt on this first gate)"), "{first}");
+    assert!(first.contains("pass  error-tests        3 error path(s), 1 without a test (recorded as existing debt on this first gate)"), "{first}");
     p.write("src/lib.rs", &lib(", Unknown"));
     let out = stdout(&p.gate(&[]));
     assert!(out.contains("FAIL  error-tests        1 new error path(s) without a test\n      src/lib.rs:5 Err(E::Unknown): no test names `Unknown`"), "{out}");
@@ -474,7 +476,136 @@ fn new_error_paths_need_a_test_that_names_them() {
         "tests/it.rs",
         "#[test]\nfn empty() {\n    assert!(matches!(demo::level(\"\"), Err(demo::E::Empty)));\n    assert!(matches!(demo::level(\"?\"), Err(demo::E::Unknown)));\n}\n",
     );
-    assert!(stdout(&p.gate(&[])).contains("pass  error-tests        3 error path(s), 1 without a test"));
+    assert!(stdout(&p.gate(&[])).contains("pass  error-tests        4 error path(s), 1 without a test"));
+}
+
+/// A ledger whose errors all come from combinators; `extra` adds variants, `body` statements.
+#[cfg(feature = "ast")]
+fn ledger(extra: &str, body: &str) -> String {
+    format!(
+        "pub enum LedgerError {{ NoAccount, BadAmount, Overdrawn{extra} }}\npub fn post(id: Option<u32>, amount: &str, balance: u32) -> Result<u32, LedgerError> {{\n    id.ok_or(LedgerError::NoAccount)?;\n    let n: u32 = amount.parse().map_err(|_| LedgerError::BadAmount)?;\n    let left = balance.checked_sub(n).ok_or_else(|| LedgerError::Overdrawn)?;\n{body}    Ok(left)\n}}\n"
+    )
+}
+
+#[cfg(feature = "ast")]
+const LEDGER_TESTS: &str = "#[test]\nfn posts() {\n    assert!(matches!(demo::post(None, \"1\", 3), Err(demo::LedgerError::NoAccount)));\n    assert_eq!(demo::post(Some(1), \"1\", 3).ok(), Some(2));\n}\n";
+
+/// The baseline auditor 1.3.0 and earlier wrote for `LEDGER_TESTS`: `untested_errors` holds
+/// only what `Err(..)`, `bail!` and `anyhow!` showed, with no detection version.
+#[cfg(feature = "ast")]
+fn write_old_baseline(p: &Project, untested: &str) {
+    std::fs::create_dir_all(p.0.join(".rust-guardrails")).unwrap();
+    let counts = "{\"tests\":1,\"asserts\":2,\"ignored\":0,\"strong\":2,\"weak\":0}";
+    std::fs::write(
+        p.baseline(),
+        format!("{{\"tool\":\"rust-guardrails-gate\",\"schema_version\":1,\"totals\":{counts},\"files\":{{\"tests/it.rs\":{counts}}},\"known_diffs\":null,\"fixtures\":{{}},\"untested_errors\":[{untested}]}}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn errors_built_by_combinators_need_a_test_that_names_them() {
+    let p = Project::new("combinator-errors");
+    p.write("src/lib.rs", &ledger("", ""));
+    p.write("tests/it.rs", LEDGER_TESTS);
+    let first = stdout(&p.gate(&[]));
+    assert!(first.contains("pass  error-tests        3 error path(s), 2 without a test (recorded as existing debt on this first gate)"), "{first}");
+    for (new, line) in [
+        ("left.checked_add(1).ok_or(LedgerError::New)?;", "src/lib.rs:6 .ok_or(LedgerError::New): no test names `New`"),
+        ("left.checked_add(1).ok_or_else(|| LedgerError::New { left })?;", "src/lib.rs:6 .ok_or_else(LedgerError::New): no test names `New`"),
+        ("u8::try_from(left).map_err(|_| LedgerError::New)?;", "src/lib.rs:6 .map_err(LedgerError::New): no test names `New`"),
+    ] {
+        p.write("src/lib.rs", &ledger(", New", &format!("    {new}\n")));
+        let out = stdout(&p.gate(&[]));
+        assert!(out.contains(&format!("FAIL  error-tests        1 new error path(s) without a test\n      {line}\n")), "{out}");
+    }
+    // The same error written another way is the same recorded debt, not a new error.
+    p.write("src/lib.rs", &ledger("", "").replace(".ok_or_else(|| LedgerError::Overdrawn)?", ".map_or(Err(LedgerError::Overdrawn), Ok)?"));
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("pass  error-tests        3 error path(s), 2 without a test\n"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn an_old_baseline_accepts_newly_detected_error_paths_once() {
+    let p = Project::new("old-baseline-errors");
+    p.write("src/lib.rs", &ledger("", ""));
+    p.write("tests/it.rs", LEDGER_TESTS);
+    write_old_baseline(&p, "");
+    let upgraded = p.gate(&[]);
+    let out = stdout(&upgraded);
+    assert_eq!(upgraded.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("pass  error-tests        3 error path(s), 2 without a test (2 newly detected, recorded as existing debt: the baseline predates `ok_or`/`ok_or_else`/`map_err` detection)\n      src/lib.rs:4 .map_err(LedgerError::BadAmount)\n      src/lib.rs:5 .ok_or_else(LedgerError::Overdrawn)\n"),
+        "{out}"
+    );
+    // Once: the next run is quiet, and a new path is a new error.
+    let again = stdout(&p.gate(&[]));
+    assert!(again.contains("pass  error-tests        3 error path(s), 2 without a test\n"), "{again}");
+    p.write("src/lib.rs", &ledger(", Frozen", "    left.checked_add(1).ok_or(LedgerError::Frozen)?;\n"));
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  error-tests        1 new error path(s) without a test\n      src/lib.rs:6 .ok_or(LedgerError::Frozen): no test names `Frozen`"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn an_old_baseline_still_rejects_what_it_could_detect() {
+    let p = Project::new("old-baseline-strict");
+    p.write("src/lib.rs", &ledger(", Frozen", "    if left == 7 { return Err(LedgerError::Frozen); }\n"));
+    p.write("tests/it.rs", LEDGER_TESTS);
+    write_old_baseline(&p, "");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  error-tests        1 new error path(s) without a test\n      src/lib.rs:6 Err(LedgerError::Frozen): no test names `Frozen`"), "{out}");
+    write_old_baseline(&p, "\"src/lib.rs|variant:Frozen\"");
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("pass  error-tests        4 error path(s), 3 without a test (2 newly detected"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn a_committed_old_baseline_does_not_keep_accepting_new_paths() {
+    let p = Project::new("old-baseline-head");
+    p.write("src/lib.rs", &ledger("", ""));
+    p.write("tests/it.rs", LEDGER_TESTS);
+    write_old_baseline(&p, "");
+    git(&p.0, &["init", "-q"]);
+    git(&p.0, &["add", "-A"]);
+    git(&p.0, &["commit", "-q", "-m", "start"]);
+    assert!(stdout(&p.gate(&[])).contains("(2 newly detected"));
+    // `HEAD` still holds the old format; the upgraded working copy decides for combinators.
+    p.write("src/lib.rs", &ledger(", Frozen", "    left.checked_add(1).ok_or(LedgerError::Frozen)?;\n"));
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  error-tests        1 new error path(s) without a test\n      src/lib.rs:6 .ok_or(LedgerError::Frozen)"), "{out}");
+    // An entry added there by hand does not accept an `Err(..)` that `HEAD` could detect.
+    p.write("src/lib.rs", &ledger(", Frozen", "    if left == 7 { return Err(LedgerError::Frozen); }\n"));
+    let edited = std::fs::read_to_string(p.baseline()).unwrap().replace("\"untested_errors\":[", "\"untested_errors\":[\"src/lib.rs|variant:Frozen\",");
+    std::fs::write(p.baseline(), edited).unwrap();
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("FAIL  error-tests        1 new error path(s) without a test\n      src/lib.rs:6 Err(LedgerError::Frozen)"), "{out}");
+    // Once committed, the upgraded baseline decides alone.
+    p.write("src/lib.rs", &ledger("", ""));
+    std::fs::remove_file(p.baseline()).unwrap();
+    assert!(stdout(&p.gate(&[])).contains("(2 newly detected"));
+    git(&p.0, &["commit", "-q", "-am", "upgrade"]);
+    std::fs::remove_file(p.baseline()).unwrap();
+    let out = stdout(&p.gate(&[]));
+    assert!(out.contains("pass  error-tests        3 error path(s), 2 without a test\n"), "{out}");
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn an_invalid_detection_version_is_an_error() {
+    let p = Project::new("bad-detection-version");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    assert_eq!(p.gate(&[]).status.code(), Some(0));
+    let text = std::fs::read_to_string(p.baseline()).unwrap();
+    assert!(text.contains("\"error_detection\":2"), "{text}");
+    std::fs::write(p.baseline(), text.replace("\"error_detection\":2", "\"error_detection\":\"new\"")).unwrap();
+    let o = p.gate(&[]);
+    assert_eq!(o.status.code(), Some(2), "{}", stdout(&o));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("error_detection: expected a whole number"));
 }
 
 #[test]
@@ -530,7 +661,10 @@ fn repeat_catches_a_flaky_test() {
     );
     let lock = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())).args(["generate-lockfile", "--offline"]).current_dir(&p.0).output().unwrap();
     assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
-    let out = stdout(&run(&["gate", p.path(), "--repeat", "3", "--skip", "fmt,clippy"]));
+    // Quiet as SKILL.md suggests for PowerShell: failing tests must still be named.
+    let out = stdout(
+        &Command::new(env!("CARGO_BIN_EXE_rust-guardrails")).args(["gate", p.path(), "--repeat", "3", "--skip", "fmt,clippy"]).env("CARGO_TERM_QUIET", "true").output().unwrap(),
+    );
     assert!(out.contains("FAIL  test"), "{out}");
     assert!(out.contains("flaky — failed 2 of 3 runs (intermittent)"), "{out}");
 }

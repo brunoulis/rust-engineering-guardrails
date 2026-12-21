@@ -277,6 +277,29 @@ def extract(pattern: str, path: Path, label: str) -> str:
     return m.group(1)
 
 
+# The Agent Skills fields; claude.ai uploads and the Skills API reject any other key.
+SPEC_FRONTMATTER = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+
+
+def check_frontmatter(path: Path = REPO / "SKILL.md") -> list[str]:
+    m = re.match(r"---\n(.*?)\n---\n", path.read_text(encoding="utf-8"), re.DOTALL)
+    if not m:
+        return ["SKILL.md: no YAML frontmatter at the first line"]
+    fields = dict(re.findall(r"^([A-Za-z_-]+):[ \t]*(.*)$", m.group(1), re.MULTILINE))
+    errors = [
+        f"SKILL.md: frontmatter field {key!r} is outside the Agent Skills standard"
+        for key in sorted(set(fields) - SPEC_FRONTMATTER)
+    ]
+    if fields.get("name") != "rust-engineering-guardrails":
+        errors.append(f"SKILL.md: name must match the installed folder, got {fields.get('name')!r}")
+    description = fields.get("description", "")
+    if not 1 <= len(description) <= 1024:
+        errors.append(f"SKILL.md: description has {len(description)} characters (1 to 1024)")
+    if ": " in description or " #" in description:
+        errors.append("SKILL.md: description needs quotes: `: ` or ` #` changes how YAML reads it")
+    return errors
+
+
 def check_versions() -> list[str]:
     errors: list[str] = []
     skill_ver = extract(r"^  version:\s*([0-9]+\.[0-9]+\.[0-9]+)", REPO / "SKILL.md", "SKILL.md version")
@@ -313,6 +336,7 @@ def main() -> int:
     link_count, link_errors = check_markdown_links()
     all_errors.extend(link_errors)
     all_errors.extend(check_versions())
+    all_errors.extend(check_frontmatter())
 
     if all_errors:
         for e in all_errors:
@@ -321,7 +345,7 @@ def main() -> int:
 
     print(
         f"OK: schema SHA-256 verified, {len(args.validate_json)} JSON report(s) valid, "
-        f"{link_count} Markdown links verified, versions consistent."
+        f"{link_count} Markdown links verified, versions and frontmatter consistent."
     )
     return 0
 

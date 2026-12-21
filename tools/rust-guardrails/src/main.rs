@@ -29,6 +29,7 @@ mod sarif;
 mod scan;
 mod scope;
 mod security;
+mod stop_hook;
 mod verification;
 mod watch;
 
@@ -54,12 +55,21 @@ fn main() {
         Ok(code) => process::exit(code),
         Err(e) => {
             eprintln!("error: {e}");
-            process::exit(2);
+            // Claude Code reads a hook's exit 2 as "block", so its own failures must not use it.
+            process::exit(if is_stop_hook() { 1 } else { 2 });
         }
     }
 }
 
+fn is_stop_hook() -> bool {
+    std::env::args().nth(1).is_some_and(|a| a == "stop-hook")
+}
+
 fn run() -> Result<i32, String> {
+    // Before option parsing: a broken project config must not turn into a blocked turn.
+    if is_stop_hook() {
+        return Ok(stop_hook::run(&std::env::args().skip(2).collect::<Vec<_>>()));
+    }
     let o = cli::parse(std::env::args().skip(1))?;
     analyzers::set_cargo_limits(analyzers::CargoLimits { jobs: o.jobs.or(o.low_memory.then_some(1)), disable_incremental: o.low_memory });
     match o.cmd {

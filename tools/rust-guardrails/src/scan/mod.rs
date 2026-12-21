@@ -76,13 +76,13 @@ pub struct FileScan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateHit {
     /// Gate check id: `unfinished`, `panic-in-result-fn`, `unsafe-docs`, `literal`,
-    /// `recording-read` or `error-path`.
+    /// `recording-read`, `error-path` or `error-path-combinator` (`ok_or`, `ok_or_else`, `map_err`).
     pub check: &'static str,
     pub file: String,
     pub line: usize,
     pub detail: String,
     /// Identity without the line, for `literal` (`s<text>` or `n<f64 bits>`) and
-    /// `error-path` (`variant:<Name>` or `message:<static prefix>`); empty otherwise.
+    /// both error paths (`variant:<Name>` or `message:<static prefix>`); empty otherwise.
     pub key: String,
 }
 

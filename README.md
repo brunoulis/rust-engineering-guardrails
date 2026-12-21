@@ -5,8 +5,8 @@
 *Correctness by construction. Guardrails prevent engineering mistakes; they do not impose architecture.*
 
 [![CI](https://github.com/brunoulis/rust-engineering-guardrails/actions/workflows/skill-ci.yml/badge.svg)](https://github.com/brunoulis/rust-engineering-guardrails/actions/workflows/skill-ci.yml)
-![Skill v1.4.0](https://img.shields.io/badge/skill-v1.4.0-orange?style=flat-square)
-![Auditor v1.3.0](https://img.shields.io/badge/auditor-v1.3.0-blue?style=flat-square)
+![Skill v1.5.0](https://img.shields.io/badge/skill-v1.5.0-orange?style=flat-square)
+![Auditor v1.4.0](https://img.shields.io/badge/auditor-v1.4.0-blue?style=flat-square)
 ![Auditor MSRV 1.96](https://img.shields.io/badge/MSRV-1.96-informational?style=flat-square)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
@@ -129,7 +129,7 @@ rust-guardrails gate . --repeat 5            # flaky or concurrency fix: 5 clean
 | `known-diffs` | Shown only when a crate has `known-diffs.jsonl`: fails on an entry without `fn`, `args`, `actual`, or `reason`, or listed twice. Notes entries added since the last passing gate. See [parity](references/parity.md) and [examples/differential-parity/](examples/differential-parity/). |
 | `fixtures` | A protected file changed or disappeared since the last passing gate. Defaults: `*.snap`, `snapshots/`, `fixtures/`, `golden/`, `testdata/`, and `cases.jsonl` (override via `gate.fixtures`). User-approved changes pass with `--accept-fixture PATH`. |
 | `recorded-literals` | 3+ literals the code *returns* also appear as expected test values (direct args of `assert_eq!`/`assert_ne!`, `ok` values of `cases.jsonl`), or production code reads the recording (`include_str!("cases.jsonl")`, `read_to_string` of a snapshot). Counts strings of 8+ chars and numbers with 5+ significant digits when returned unconditionally or from a branch comparing an input to a literal (name tables over enum variants and computed-condition branches are excluded). Mark real constants with `// recorded-literal: <why>`. |
-| `error-tests` | A new `Err(Kind::Variant ..)` or `Err("message ..")` (including `bail!`/`anyhow!`) that no test names by variant or matching string. Paths already untested at the first gate are recorded as existing debt. |
+| `error-tests` | A new error path that no test names by variant or matching string: `Err(Kind::Variant ..)`, `Err("message ..")`, `bail!`/`anyhow!`, or the same errors built by `.ok_or(..)`, `.ok_or_else(..)` or `.map_err(..)` (a `map_err` that only passes the error through is not one). Paths already untested at the first gate are recorded as existing debt. A baseline from auditor 1.3.0 or earlier does not know the combinator paths: they are listed and accepted once, on the first passing gate after the upgrade. |
 | `pure-modules` | Only with `gate.pure` (or `--pure`): a matching module lacks `#![forbid(unsafe_code)]` (itself or in its crate root), or the globs match no file. |
 | `write-scope` | Only with `gate.write_scope` (or `--write-scope`): a file changed against `--base` (default `HEAD`, including untracked files) falls outside the globs. The gate's own files and `rust/RULES.md` are exempt. |
 | `port-sync` | Only with `gate.original` and `gate.port` (or `--original` and `--port`; setting only one fails): a file under `original` changed against `--base` without any change under `port`. Exempt via a `Port-Sync-Exempt: <reason>` line in a commit within `<base>..HEAD`; see [Keep the original and the port in step](references/parity.md). |
@@ -140,7 +140,7 @@ rust-guardrails gate . --repeat 5            # flaky or concurrency fix: 5 clean
 - `--cargo-arg ARG` forwards feature flags to Clippy and tests.
 - `--runner cargo|nextest|auto` selects the test runner for `gate` (default `cargo`). Explicit `--runner nextest` fails cleanly with install guidance when `cargo-nextest` is missing; nextest runs unit/integration tests (`doctests` are not run by nextest).
 - `--format pr` renders a compact GitHub PR Markdown comment table for both `report` and `gate`.
-- The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It also stores fixture hashes, the known-diff count, and untested error paths. It is created on the first passing gate and raised on every later pass; a failing gate never lowers it.
+- The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It also stores fixture hashes, the known-diff count, and untested error paths with the detection version that found them (`error_detection`). It is created on the first passing gate and raised on every later pass; a failing gate never lowers it.
 - The committed version (`HEAD`) counts as well: `gate` enforces the stricter of the working copy and `HEAD`, so editing or deleting the working copy has no effect. Intended reductions require a person to commit the lowered or deleted file.
 - The same rules can live in `.rust-rails.toml` under `[gate]` (`write_scope`, `pure`, `fixtures`, `original`, `port`); see [templates/rust-rails.toml](templates/rust-rails.toml).
 - Counting is syntactic: `#[test]`-like attributes and `assert*!`/`debug_assert*!`/`prop_assert*!` in test code; tests generated inside macros such as `proptest!` are not counted. A weakened assert is caught only as a drop in strong asserts (`assert_eq!` → `assert!(r.is_ok())` fails; weakening an unrated `assert!(x > 0)` is not detected).
@@ -156,7 +156,9 @@ rust-guardrails rules . --add "return typed errors in the public API, not String
 
 A correction the user makes once becomes a rule that future changes and other agents keep. Rules are `- ` bullets in `rust/RULES.md`—the same file and format used by `rust-anything rules`. Run from a `rust-anything` bridge crate, the command targets the original repository's file. Prose and headings are preserved, and adding a duplicate rule is a no-op. When rules exist, `gate` and `report --format agent` emit a one-line reminder.
 
-`gate` also detects circular fixes. It records failing item counts (one per listed location) whenever the selected sources changed (unchanged reruns and runs with different check sets are ignored). If three changes in a row fail to beat the best earlier count, it prints `stalled:` and asks the agent to stop and show the user what still fails (matching `rust-anything`'s `trend.stalled`). JSON output includes `failing_items` and `stalled`. History is stored in `.rust-guardrails/gate-history.jsonl` with an adjacent `.gitignore`; a passing gate deletes it.
+`gate` also detects circular fixes. It records failing item counts (one per listed location) whenever the selected sources changed (unchanged reruns and runs with different check sets are ignored). If three changes in a row fail to beat the best earlier count, it prints `stalled:` and asks the agent to stop and show the user what still fails (matching `rust-anything`'s `trend.stalled`). JSON output includes `failing_items` and `stalled`. History is stored in `.rust-guardrails/gate-history.jsonl` with an adjacent `.gitignore`; a passing gate clears the attempts and keeps only its own result.
+
+In Claude Code, an opt-in [Stop hook](INSTALL.md#optional-claude-code-stop-hook) (`rust-guardrails stop-hook`) reads that result and asks for the gate when Rust changed since its last full pass. It never builds or runs project code.
 
 ## One audit, one report
 

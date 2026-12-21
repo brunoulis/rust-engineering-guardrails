@@ -570,6 +570,29 @@ fn without_parens(mut expr: &Expr) -> &Expr {
     expr
 }
 
+/// The expressions a combinator's argument can produce as the error: the argument itself, or
+/// what a closure ends in, through blocks, `if` and `match`. Of the macros only `format!` is a
+/// value here: a closure ending in `eprintln!` or `panic!` builds no error, and
+/// `anyhow!`/`bail!` are error paths of their own.
+fn built_errors<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    let block_tail = |block: &'a syn::Block| match block.stmts.last() {
+        Some(syn::Stmt::Expr(tail, None)) => Some(tail),
+        _ => None,
+    };
+    match without_parens(expr) {
+        Expr::Closure(c) => built_errors(&c.body, out),
+        Expr::Block(b) => block_tail(&b.block).into_iter().for_each(|tail| built_errors(tail, out)),
+        Expr::If(i) => {
+            block_tail(&i.then_branch).into_iter().for_each(|tail| built_errors(tail, out));
+            i.else_branch.iter().for_each(|(_, other)| built_errors(other, out));
+        }
+        Expr::Match(m) => m.arms.iter().for_each(|arm| built_errors(&arm.body, out)),
+        Expr::Return(r) => r.expr.iter().for_each(|value| built_errors(value, out)),
+        Expr::Macro(m) if !m.mac.path.is_ident("format") => {}
+        other => out.push(other),
+    }
+}
+
 fn discarded_async_block(stmt: &syn::Stmt, include_tests: bool) -> Option<&syn::ExprAsync> {
     let mut expr = match stmt {
         syn::Stmt::Expr(expr, Some(_)) => expr,
@@ -923,6 +946,23 @@ impl Visitor<'_> {
 
     /// An error the code can return: `Err(Kind::Variant..)` or `Err("message ..")`.
     fn error_path(&mut self, arg: &Expr, line: usize) {
+        if let Some((key, shown)) = Self::error_key(arg) {
+            self.gate_signal("error-path", line, key, format!("Err({shown})"));
+        }
+    }
+
+    /// The same errors built by `ok_or`, `ok_or_else` or `map_err`. A signal of its own:
+    /// gate baselines written before this detection must accept these paths once, and only these.
+    fn combinator_error_paths(&mut self, method: &str, arg: &Expr, line: usize) {
+        let mut errors = Vec::new();
+        built_errors(arg, &mut errors);
+        for (key, shown) in errors.into_iter().filter_map(Self::error_key) {
+            self.gate_signal("error-path-combinator", line, key, format!(".{method}({shown})"));
+        }
+    }
+
+    /// The identity (`variant:<Name>` or `message:<static prefix>`) and display of an error value.
+    fn error_key(arg: &Expr) -> Option<(String, String)> {
         fn variant(path: &syn::Path) -> Option<String> {
             let last = path.segments.last()?.ident.to_string();
             (last.starts_with(|c: char| c.is_ascii_uppercase()) && !matches!(last.as_str(), "Box" | "String" | "Some" | "Ok" | "None")).then_some(last)
@@ -937,7 +977,7 @@ impl Visitor<'_> {
             }
         }
         let arg = without_parens(arg);
-        let found = match arg {
+        match arg {
             Expr::Path(p) => variant(&p.path).map(|v| (format!("variant:{v}"), path_string(&p.path))),
             Expr::Struct(s) => variant(&s.path).map(|v| (format!("variant:{v}"), path_string(&s.path))),
             Expr::Call(c) => match &*c.func {
@@ -950,10 +990,7 @@ impl Visitor<'_> {
             let text = message(arg)?;
             let prefix = text.split('{').next().unwrap_or("").trim().to_string();
             (prefix.chars().count() >= 4).then(|| (format!("message:{prefix}"), format!("{:?}", excerpt(&text, 50))))
-        });
-        if let Some((key, shown)) = found {
-            self.gate_signal("error-path", line, key, format!("Err({shown})"));
-        }
+        })
     }
 
     /// `unwrap`/`expect`/`panic!` inside a fn returning `Result` fails the gate unless the
@@ -1285,6 +1322,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                     }
                 }
             }
+            "ok_or" | "ok_or_else" | "map_err" if m.args.len() == 1 => self.combinator_error_paths(&name, &m.args[0], line),
             "block_on" if self.async_depth > 0 => self.push("block_on_in_async", line, None),
             "spawn" | "spawn_blocking" | "spawn_local" if self.loop_depth > 0 && !m.args.is_empty() => self.push("spawn_in_loop", line, Some(format!("`.{name}(..)`"))),
             _ => {}
@@ -1588,6 +1626,61 @@ mod tests {
         let src = "fn f(x: u8) -> Result<u8, E> {\n    if x == 0 { return Err(E::Empty); }\n    if x == 1 { return Err(ParseError::Range { at: x }); }\n    if x == 2 { return Err(format!(\"invalid level: {x}\")); }\n    if x == 3 { anyhow::bail!(\"config missing {}\", x); }\n    if x == 4 { return Err(e); }\n    Err(\"no\".into())\n}\n";
         let keys: Vec<String> = signals(src, "error-path").into_iter().map(|(_, k)| k).collect();
         assert_eq!(keys, ["variant:Empty", "variant:Range", "message:invalid level:", "message:config missing"]);
+    }
+
+    /// Keys of the errors that the combinator calls in `body` build, in source order.
+    fn combinator_errors(body: &str) -> Vec<String> {
+        signals(&format!("fn f(x: Option<u8>, r: Result<u8, Io>) -> Result<u8, E> {{\n    {body}\n}}\n"), "error-path-combinator").into_iter().map(|(_, k)| k).collect()
+    }
+
+    #[test]
+    fn combinators_that_build_an_error_are_error_paths() {
+        for (body, want) in [
+            ("x.ok_or(E::Empty)", vec!["variant:Empty"]),
+            ("x.ok_or(\"level is missing\".to_string())", vec!["message:level is missing"]),
+            ("x.ok_or_else(|| E::Overflow { by: 1 })", vec!["variant:Overflow"]),
+            ("x.ok_or_else(|| format!(\"no level in {r:?}\"))", vec!["message:no level in"]),
+            ("r.map_err(|_| E::Range)", vec!["variant:Range"]),
+            ("r.map_err(|e| E::Io(e))", vec!["variant:Io"]),
+            // What Clippy's `redundant_closure` makes of the line above.
+            ("r.map_err(E::Io)", vec!["variant:Io"]),
+            ("r.map_err(|e| { let at = 3; E::Parse { at, e } })", vec!["variant:Parse"]),
+            ("r.map_err(|e| match e { Io::Eof => E::Eof, Io::Bad(_) if strict => return E::Bad, _ => E::Other(e) })", vec!["variant:Eof", "variant:Bad", "variant:Other"]),
+            ("r.map_err(|e| if e.is_eof() { E::Eof } else { E::Other(e) })", vec!["variant:Eof", "variant:Other"]),
+        ] {
+            assert_eq!(combinator_errors(body), want, "{body}");
+        }
+    }
+
+    #[test]
+    fn combinators_that_build_no_error_are_not_error_paths() {
+        for body in [
+            // The error passes through.
+            "r.map_err(|e| e)",
+            "r.map_err(|e| e.into())",
+            "r.map_err(|e| { count += 1; e })",
+            "r.map_err(Into::into)",
+            "r.map_err(E::from)",
+            "r.map_err(Box::new)",
+            "r.map_err(|e| e.to_string())",
+            "x.ok_or(fallback)",
+            // The closure returns something else: nothing, a number, or never.
+            "r.map_err(|_| ())",
+            "r.map_err(|e| e.code() + 1)",
+            "r.map_err(|e| eprintln!(\"could not read: {e}\"))",
+            "r.map_err(|e| { log::error!(\"could not read: {e}\"); })",
+            "r.map_err(|_| unreachable!(\"checked by the caller\"))",
+            // Other closures return values, not errors.
+            "x.map(|_| Kind::Level)",
+            "x.unwrap_or_else(|| Kind::Default)",
+            "x.map_or_else(|| Kind::Default, |v| Kind::Level(v))",
+        ] {
+            assert_eq!(combinator_errors(body), Vec::<String>::new(), "{body}");
+        }
+        // `anyhow!` is an error path wherever it is written; the closure does not count it twice.
+        let src = "fn f(x: Option<u8>) -> R {\n    x.ok_or_else(|| anyhow!(\"level is missing\"))\n}\n#[cfg(test)]\nmod tests { fn t() { x.ok_or(E::OnlyInTests); } }\n";
+        assert_eq!(signals(src, "error-path"), [(2, "message:level is missing".to_string())]);
+        assert_eq!(signals(src, "error-path-combinator"), []);
     }
 
     #[test]

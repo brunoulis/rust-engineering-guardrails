@@ -20,6 +20,7 @@ USAGE:
   rust-guardrails rules         [ROOT] [--add TEXT]  project rules (rust/RULES.md, shared with rust-anything)
   rust-guardrails doctor        [ROOT] [--format F]  check toolchain, Git, config and baseline readiness
   rust-guardrails init          [ROOT] [--force|--dry-run]  generate .rust-rails.toml tailored to the project
+  rust-guardrails stop-hook     [--settings]       Claude Code Stop hook: ask for `gate` when Rust changed since its last pass
 
 SOURCE OPTIONS (report, gate, audit, triage):
   --profile service|engine|library|ffi|prototype   (default service)
@@ -71,7 +72,7 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
           or the comment above carries `// INFALLIBLE: <why>`; `.join().unwrap()` is exempt), unsafe-docs (`// SAFETY:`),
           fixtures (snapshots/fixtures/cases.jsonl unchanged since the last passing gate),
           recorded-literals (3+ returned literals equal to values the tests expect, or code
-          reading the recording), error-tests (new Err paths no test names), and when
+          reading the recording), error-tests (new error paths no test names), and when
           configured pure-modules (#![forbid(unsafe_code)]) and write-scope (changed files) and port-sync (original changed without the port)
   --repeat N            run cargo test N times; a test failing in only some runs is reported as
                         intermittent (default 1)
@@ -97,6 +98,11 @@ WATCH (watch [ROOT] [OPTIONS]):
   --interval-ms N       poll interval in milliseconds (default 1000, >= 100)
   --once                run one cycle and exit
   --max-cycles N        stop after N cycles (>= 1)
+
+STOP-HOOK (opt-in, Claude Code only; never builds or runs project code):
+  stop-hook             read the hook input on stdin; ask Claude once per source state to run
+                        `gate` when changed Rust files have no full pass on this exact source
+  --settings            print the settings JSON that registers this binary
 
 RULES (shared with rust-anything: one `- rule` bullet per line in REPO/rust/RULES.md):
   rules [ROOT]          print the project rules; agents follow every one

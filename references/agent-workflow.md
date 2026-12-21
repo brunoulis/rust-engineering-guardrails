@@ -21,6 +21,20 @@ When many failures need fixing, split the work by **kind of failure** (one disti
 
 Using multiple agents is not a requirement; it costs tokens and coordination overhead. A fresh skeptical second pass is the key independence requirement for high-risk changes.
 
+## Use what the harness offers
+
+Use a row only when the harness has that tool; the skill works without any of them.
+
+| Tool | Use it for |
+| --- | --- |
+| Language server (rust-analyzer) | Callers, implementations and types before changing a signature, instead of a text search. Its diagnostics guide the edit; they do not replace `gate`. |
+| Background commands | A `gate` or build that takes minutes. Do not edit Rust files while it runs, since its result covers the source it started from, and hand off only after reading that result. |
+| Subagents | The independent review of a change that needs the full record. Give a fresh one the base revision, the diff and the prompt below, not your conclusions. |
+| Isolated worktrees | Two or more agents that write at the same time. Each worktree has its own `target/`, so count the disk and run one Cargo build at a time on a small machine. |
+| Stop hook (Claude Code) | Asking for `gate` when Rust changed since its last pass. The user opts in: [INSTALL](../INSTALL.md#optional-claude-code-stop-hook). |
+
+After the context is compacted, reread `SKILL.md` and `rust-guardrails rules .` before the next edit.
+
 ## Trigger / refresh sequence
 
 Read `SKILL.md` at the start of a Rust change; re-load the relevant reference when: a borrow checker error leads to a new clone/take/interior-mutability choice; an allocation enters a known hot loop; concurrency topology changes; porting a state machine; a benchmark is used to support a claim; or reviewers return findings. At handoff, re-run the checklist rather than relying on the skill being buried in a long context.

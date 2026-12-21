@@ -25,6 +25,7 @@ Ownership below means **component responsibility**, not an invented person or te
 | File selection or nested Cargo discovery | Tool `src/scope.rs`, `src/discovery.rs`, `src/scan/mod.rs` | Source and analyzer inventory; `tests/scope.rs`, `tests/discovery.rs`, `tests/ast_precision.rs` |
 | Config, debt baseline or exceptions | Tool `src/config.rs`, `src/baseline.rs`; `templates/rust-rails.toml` | `policies/project-profile.md`, `policies/continuous-refactoring.md`; `tests/config.rs`, `tests/baseline.rs` |
 | CLI, report or gate | Tool `src/cli.rs`, `src/main.rs`, `src/report.rs`, `src/gate.rs`, `src/project_rules.rs`, `src/sarif.rs`, `src/legacy.rs` | All format consumers, exit policy and fixtures; `tests/cli.rs`, `tests/gate.rs`, `tests/guardrails.rs` |
+| Claude Code Stop hook | Tool `src/stop_hook.rs`; last-run record in `src/gate/mod.rs` | `INSTALL.md`; `tests/stop_hook.rs`. Never build, never exit 2, never ask twice about one source state |
 | Imported security evidence or verification recommendations | Tool `src/security.rs`, `src/verification.rs` | `policies/security-supply-chain.md`, `references/verification-intelligence.md`; `tests/security_verification.rs` |
 | Shared family export | `contracts/`; tool `src/report.rs` | Five sibling exporters; `tests/guardrails.rs`; schema/version review |
 | Executable ownership/concurrency/FFI examples | `examples/` | Matching README, independent oracle and relevant CI job; commands below |
@@ -51,7 +52,7 @@ Paths described as tool `src/` or `tests/` are relative to
   Rust 1.96.0. Check resolved versions/features/target before crate API changes.
   Neither this MSRV nor the example dependencies set consumer requirements.
 - Skill version in `SKILL.md`/`README.md` and auditor package version in Cargo
-  are separate (currently 1.4.0 and 1.3.0). Update each only for its own change;
+  are separate (currently 1.5.0 and 1.4.0). Update each only for its own change;
   a documentation correction does not justify an unrelated version/dependency bump.
 - Preserve native rule IDs, confidence/severity meaning, path/line attribution,
   source selection, CLI defaults, config precedence, exception expiry, baseline
@@ -163,9 +164,10 @@ are cached. Inspect `.github/workflows/skill-ci.yml` for the full current matrix
 `CONTRIBUTING.md` contains executable `rustc` example checks. Example-specific
 READMEs and CI contain formatting/Clippy details. CI covers Linux/macOS/Windows;
 Loom and Miri have separate Ubuntu jobs. Configuration is not a hosted result.
-No repository-owned universal skill/frontmatter validator or Markdown formatter
-is configured here: review frontmatter, activation/version consistency, local links,
-relevant templates and concrete usage scenarios; report external validation separately.
+`python .github/scripts/verify-repo.py` checks the `SKILL.md` frontmatter (only Agent
+Skills fields, so every harness and claude.ai accept it), versions, local links and the
+schema. No Markdown formatter is configured: review activation, relevant templates and
+concrete usage scenarios; report external validation separately.
 
 Use **PASS** (ran and passed), **FAIL** (ran and failed), **NOT RUN** (not executed),
 **NOT AVAILABLE** (missing prerequisite), or **NOT VERIFIED** (insufficient evidence)

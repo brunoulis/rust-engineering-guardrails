@@ -15,7 +15,7 @@ pub struct Inventory {
     pub note: String,
 }
 
-fn selected_file(path: &Path) -> bool {
+pub fn selected_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "rs") || path.file_name().is_some_and(|n| n == "Cargo.toml")
 }
 
@@ -131,8 +131,14 @@ pub fn discover_matching(root: &Path, exclude: &[String], include_ignored: bool,
     Ok(inventory)
 }
 
+/// This skill installed inside the audited project: its bundled auditor is not project code.
+pub fn is_own_skill(dir: &Path) -> bool {
+    dir.join("SKILL.md").is_file() && dir.join("tools/rust-guardrails/Cargo.toml").is_file()
+}
+
 fn skip_dir(dir: &Path, name: &str) -> bool {
     ALWAYS_SKIP.contains(&name)
+        || is_own_skill(dir)
         || dir.join("CACHEDIR.TAG").is_file()
         || (name == "target" && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file()))
         || dir.join(".git").exists()
