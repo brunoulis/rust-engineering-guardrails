@@ -519,7 +519,12 @@ fn has_compiler_error(stderr: &str) -> bool {
         l.starts_with("error[")
             || l.strip_prefix("error:").is_some_and(|r| {
                 let r = r.trim_start();
-                !(r.starts_with("linking with") || r.starts_with("could not compile") || r.starts_with("test failed") || r.starts_with("process didn't exit"))
+                !(r.starts_with("linking with")
+                    || r.starts_with("could not compile")
+                    || r.starts_with("test failed")
+                    || r.starts_with("test run failed")
+                    || r.starts_with("no tests to run")
+                    || r.starts_with("process didn't exit"))
             })
     })
 }
@@ -615,10 +620,26 @@ fn repeated(runs: &[Vec<String>], n: usize) -> Vec<String> {
         .collect()
 }
 
+fn strip_nextest_progress(name: &str) -> &str {
+    // Nextest emits `(3/4) crate::bin test_name`; strip the run-order counter so
+    // `--repeat` groups intermittent failures by test name across runs.
+    if let Some(rest) = name.strip_prefix('(') {
+        if let Some((counter, after)) = rest.split_once(") ") {
+            if let Some((i, n)) = counter.split_once('/') {
+                if !i.is_empty() && !n.is_empty() && i.bytes().all(|b| b.is_ascii_digit()) && n.bytes().all(|b| b.is_ascii_digit()) {
+                    return after.trim();
+                }
+            }
+        }
+    }
+    name
+}
+
 /// Parses `cargo nextest run` summary and FAIL lines from stderr/stdout.
 fn parse_nextest_output(stdout: &str, stderr: &str) -> (usize, usize, Vec<String>) {
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut seen = BTreeSet::new();
     let mut failures = Vec::new();
     for line in stderr.lines().chain(stdout.lines()) {
         let trimmed = line.trim();
@@ -633,9 +654,9 @@ fn parse_nextest_output(stdout: &str, stderr: &str) -> (usize, usize, Vec<String
                 }
             }
         } else if let Some(rest) = trimmed.strip_prefix("FAIL [") {
-            if let Some((_, name)) = rest.split_once("] ") {
-                let name = name.trim();
-                if !name.is_empty() {
+            if let Some((_, raw_name)) = rest.split_once("] ") {
+                let name = strip_nextest_progress(raw_name.trim());
+                if !name.is_empty() && seen.insert(name.to_string()) {
                     failures.push(name.to_string());
                 }
             }
@@ -646,7 +667,8 @@ fn parse_nextest_output(stdout: &str, stderr: &str) -> (usize, usize, Vec<String
 
 /// One `cargo test` or `cargo nextest run` run: `(passed, failed, failing tests)`, or the outcome that stops the gate.
 fn test_run(root: &Path, project: &Project, extra: &[String], use_nextest: bool) -> Result<Run, Stop> {
-    let args: &[&str] = if use_nextest { &["nextest", "run", "--locked", "--workspace", "--no-fail-fast"] } else { &["test", "--locked", "--workspace", "--no-fail-fast"] };
+    let args: &[&str] =
+        if use_nextest { &["nextest", "run", "--locked", "--workspace", "--no-fail-fast", "--color=never"] } else { &["test", "--locked", "--workspace", "--no-fail-fast"] };
     let (ok, stdout, stderr) = command(project, args, extra, &[]).map_err(|e| (e, vec![], None))?;
     let (passed, failed, failures) = if use_nextest {
         parse_nextest_output(&stdout, &stderr)
@@ -659,12 +681,19 @@ fn test_run(root: &Path, project: &Project, extra: &[String], use_nextest: bool)
         (p, f, fails)
     };
     let fast_verify = || scan::is_fast_anything_port(&project.root).then(|| tools::fast_port_command(root, &project.root, "verify"));
+    let zero_tests_nextest = use_nextest
+        && !ok
+        && !has_compiler_error(&stderr)
+        && passed == 0
+        && failed == 0
+        && failures.is_empty()
+        && (stderr.contains("error: no tests to run") || stdout.contains("error: no tests to run"));
+    if (ok && passed == 0) || zero_tests_nextest {
+        let glue = fast_verify().filter(|_| project.root.join("src").join("port.rs").is_file());
+        let hint = zero_tests_hint(scan::is_rust_anything_bridge(&project.root), glue.as_ref().map(|(c, n)| (c.as_str(), *n)));
+        return Err(("0 tests ran".into(), vec![], Some(hint)));
+    }
     if ok {
-        if passed == 0 {
-            let glue = fast_verify().filter(|_| project.root.join("src").join("port.rs").is_file());
-            let hint = zero_tests_hint(scan::is_rust_anything_bridge(&project.root), glue.as_ref().map(|(c, n)| (c.as_str(), *n)));
-            return Err(("0 tests ran".into(), vec![], Some(hint)));
-        }
         return Ok(Run::Counts(passed, 0, vec![]));
     }
     if failures.is_empty() {
@@ -1325,21 +1354,31 @@ mod tests {
         let pass_err = "     Summary [   0.042s] 12 tests run: 12 passed, 1 skipped\n";
         assert_eq!(parse_nextest_output("", pass_err), (12, 0, vec![]));
 
+        // Exact shape emitted by cargo-nextest 0.9.154: progress counters + duplicate summary FAIL lines.
         let fail_err = "\
-        FAIL [   0.012s] app::unit tests::bad_math
-        FAIL [   0.018s] app::it tests::timeout
-     Summary [   0.055s] 5 tests run: 3 passed, 2 failed, 1 skipped
+        PASS [   0.012s] (1/4) pf::it ok_it
+        FAIL [   0.011s] (3/4) pf::it bad_it
+        FAIL [   0.012s] (4/4) pf tests::bad_unit
+     Summary [   0.015s] 4 tests run: 2 passed, 2 failed, 0 skipped
+        FAIL [   0.011s] (3/4) pf::it bad_it
+        FAIL [   0.012s] (4/4) pf tests::bad_unit
+error: test run failed
 ";
         let (p, f, fails) = parse_nextest_output("", fail_err);
-        assert_eq!((p, f), (3, 2));
-        assert_eq!(fails, vec!["app::unit tests::bad_math", "app::it tests::timeout"]);
+        assert_eq!((p, f), (2, 2));
+        assert_eq!(fails, vec!["pf::it bad_it", "pf tests::bad_unit"]);
 
-        let zero_err = "     Summary [   0.001s] 0 tests run: 0 passed, 0 skipped\n";
+        let zero_err = "     Summary [   0.000s] 0 tests run: 0 passed, 0 skipped\nerror: no tests to run\n";
         assert_eq!(parse_nextest_output("", zero_err), (0, 0, vec![]));
+        assert!(!has_compiler_error(zero_err));
 
         let (p, f, fails) = parse_nextest_output("", "error[E0425]: cannot find value\n");
         assert_eq!((p, f), (0, 0));
         assert!(fails.is_empty());
+
+        // Legacy/no-counter FAIL lines keep their full name.
+        let legacy = "        FAIL [   0.012s] app::unit tests::bad_math\n     Summary [   0.020s] 1 test run: 0 passed, 1 failed\n";
+        assert_eq!(parse_nextest_output("", legacy), (0, 1, vec!["app::unit tests::bad_math".to_string()]));
     }
 
     #[test]

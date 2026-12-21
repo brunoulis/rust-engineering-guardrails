@@ -45,6 +45,7 @@ pub fn cargo_with_limits(root: &Path, limits: CargoLimits) -> Command {
         let val = n.to_string();
         c.env("CARGO_BUILD_JOBS", &val);
         c.env("RUST_TEST_THREADS", &val);
+        c.env("NEXTEST_TEST_THREADS", &val);
     }
     if limits.disable_incremental {
         c.env("CARGO_INCREMENTAL", "0");
@@ -108,6 +109,7 @@ mod tests {
         let envs: Vec<(&OsStr, Option<&OsStr>)> = c.get_envs().collect();
         assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("CARGO_BUILD_JOBS")).and_then(|(_, v)| *v), Some(OsStr::new("2")));
         assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("RUST_TEST_THREADS")).and_then(|(_, v)| *v), Some(OsStr::new("2")));
+        assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("NEXTEST_TEST_THREADS")).and_then(|(_, v)| *v), Some(OsStr::new("2")));
         assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("CARGO_INCREMENTAL")).and_then(|(_, v)| *v), Some(OsStr::new("0")));
     }
 
@@ -117,6 +119,7 @@ mod tests {
         let envs: Vec<(&OsStr, Option<&OsStr>)> = c.get_envs().collect();
         assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("CARGO_BUILD_JOBS")), None);
         assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("RUST_TEST_THREADS")), None);
+        assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("NEXTEST_TEST_THREADS")), None);
         assert_eq!(envs.iter().find(|(k, _)| *k == OsStr::new("CARGO_INCREMENTAL")), None);
     }
 }
