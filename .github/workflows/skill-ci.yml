@@ -116,6 +116,18 @@ jobs:
           ./install.sh --project "$tmp_proj" --uninstall
           test ! -e "$tmp_proj/.agents/skills/rust-engineering-guardrails"
           test ! -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
+      - name: Check PowerShell scripts syntax with Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $failed = $false
+          foreach ($script in 'install.ps1', 'scripts\run-guardrails.ps1', 'scripts\clean-cache.ps1') {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$errors)
+            foreach ($e in $errors) { $failed = $true; Write-Host "${script}:$($e.Extent.StartLineNumber): $($e.Message)" }
+          }
+          if ($failed) { throw 'PowerShell 5.1 cannot parse a shipped script' }
       - name: Smoke test Windows installer
         if: runner.os == 'Windows'
         shell: pwsh

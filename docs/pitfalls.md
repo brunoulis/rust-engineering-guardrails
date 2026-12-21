@@ -52,6 +52,8 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 
 **A CI step held two commands.** On Windows, pwsh reports only the last command's exit code, so an earlier failure would pass unnoticed. Give each command its own step (caught in review before it shipped).
 
+**`run-guardrails.ps1` did not parse in Windows PowerShell 5.1.** It used `1>&2`, a reserved operator, and CI ran the scripts only with PowerShell 7. Check shipped `.ps1` files with the version Windows includes, and run the installed wrapper once after an update.
+
 ## Heuristic checks
 
 **The first `recorded-literals` check flagged 90 legitimate strings in this auditor.** It compared every production literal with every string inside a test assertion, so CLI flags, labels and name tables matched. Run a new heuristic check on this repository and on rust-anything's demo fixtures before it ships. Narrow it to the shape of the shortcut it targets (here: values the code returns, and direct arguments of `assert_eq!`), and keep the near miss as a test.

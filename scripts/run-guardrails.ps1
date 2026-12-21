@@ -12,10 +12,12 @@ rust-guardrails --release --locked when missing, and forwards --low-memory or
 [CmdletBinding(PositionalBinding = $false)]
 param(
   [Parameter(ValueFromRemainingArguments = $true)]
-  [string[]]$ToolArgs = @()
+  [object[]]$ToolArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
+# PowerShell reads an unquoted `--skip fmt,clippy` as an array; give the comma list back.
+$ToolArgs = @($ToolArgs | ForEach-Object { if ($_ -is [array]) { $_ -join ',' } else { "$_" } })
 $MinLazyBuildMb = 1024
 $MinBuildCmdMb = 768
 $MinStaticCmdMb = 256
@@ -183,7 +185,8 @@ if (-not $binPath) {
   $env:CARGO_BUILD_JOBS = "$jobs"
   $env:CARGO_INCREMENTAL = '0'
   try {
-    & $cargoCmd.Source build --manifest-path $Manifest --locked --release 1>&2
+    # PowerShell reserves `1>&2`, so stdout is moved to stderr line by line.
+    & $cargoCmd.Source build --manifest-path $Manifest --locked --release | ForEach-Object { Write-Notice $_ }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   } finally {
     $env:CARGO_BUILD_JOBS = $prevJobs
