@@ -2,7 +2,7 @@
 name: rust-engineering-guardrails
 description: Use when writing, reviewing, auditing, refactoring, porting or debugging Rust, including crates and Cargo workspaces, borrow-checker errors, API and type design, async and concurrency, unsafe/FFI, Clippy findings and Rust performance claims.
 metadata:
-  version: 1.5.0
+  version: 1.6.0
   hermes:
     tags:
       - rust
@@ -30,6 +30,8 @@ In refactors or ports, preserve behavior (intended diffs need user approval + `k
 
 **Token budget:** never print `--format json`, `markdown`, or `guardrails` to stdout to read them yourself—use `report . --format agent` (with `--changed` / `--changed-base REF`), `watch .`, or `gate`, and pass `--output FILE` for CI/PR artifacts (`--format pr` for PR comments).
 
+**Orchestration:** stay single-agent for focused single-module edits; for multi-crate audits, multiple independent failure classes, parallel worktree writers, or changes needing independent review (public API, concurrency, `unsafe`/FFI, deep refactor), load [agent-workflow](references/agent-workflow.md) for topology choice, the 6-field worker brief (`--write-scope` + `--no-update-baseline`), integration gating, and compaction recovery.
+
 Hand off with the [five-line format](references/agent-workflow.md#standard-deliverable) (scope, change, checks, performance, risks); use the [full record](references/agent-workflow.md#full-record) for a deep refactor or a change to a public API, serialization, unsafe/FFI, concurrency or a release. Use [engineering-guide.md](engineering-guide.md) only for wider audits, FFI, or performance investigations.
 
 ## References
@@ -48,5 +50,5 @@ Load only what the task needs. Mode: [audit](modes/audit.md), [implement](modes/
 - [ffi](references/ffi.md): ABI, unwind, unsafe boundaries
 - [native-layout](references/native-layout.md): native UI layout/clipping
 - [anti-patterns](references/anti-patterns.md), [source-cases](references/source-cases.md): bad/good examples and retained code
-- [agent-workflow](references/agent-workflow.md): planning, subagents and other harness tools, review, handoff
+- [agent-workflow](references/agent-workflow.md), [subagents](references/subagents.md): planning, subagent roles/isolation, harness tools, review, handoff
 - Policies: [security](policies/security-supply-chain.md), [continuous-refactoring](policies/continuous-refactoring.md), [project-profile](policies/project-profile.md), [source-scope](policies/source-scope.md), [evidence-assessment](policies/evidence-assessment.md). Origins: [sources](references/sources.md).

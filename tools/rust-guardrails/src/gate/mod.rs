@@ -157,6 +157,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let failed: Vec<&str> = checks.iter().filter(|c| c.status == Status::Fail).map(|c| c.id).collect();
     let skipped: Vec<&str> = checks.iter().filter(|c| c.status == Status::Skip).map(|c| c.id).collect();
     let mut baseline_note = None;
+    let mut baseline_written = false;
     if failed.is_empty() {
         if let (Some(Ok(counts)), Ok(fixtures)) = (&current, &protected) {
             let next = Baseline {
@@ -167,8 +168,13 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
                 untested_errors: untested_errors.clone().map(|u| UntestedErrors::new(u, integrity::ERROR_DETECTION)),
             };
             if previous.as_ref() != Some(&next) {
-                next.write(&baseline_path)?;
-                baseline_note = Some(format!("baseline: wrote {}", baseline_path.display()));
+                if o.no_update_baseline {
+                    baseline_note = Some(format!("baseline: unchanged (--no-update-baseline; {} not written)", baseline_path.display()));
+                } else {
+                    next.write(&baseline_path)?;
+                    baseline_written = true;
+                    baseline_note = Some(format!("baseline: wrote {}", baseline_path.display()));
+                }
             }
         }
     }
@@ -208,7 +214,7 @@ pub fn run(o: &Opts, scan_config: &ScanConfig) -> Result<i32, String> {
     let stalled = trend.as_ref().is_some_and(|t| t.stalled);
     let limit = if o.explicit.iter().any(|f| f == "--limit") { o.limit } else { 5 };
     let out = match o.format() {
-        "json" => to_json(&checks, &verdict, &baseline_path, baseline_note.is_some(), &notes, stalled, failing),
+        "json" => to_json(&checks, &verdict, &baseline_path, baseline_written, &notes, stalled, failing),
         "pr" => to_pr_markdown(&checks, &verdict, &notes, limit),
         _ => to_text(&checks, &verdict, &notes, limit),
     };

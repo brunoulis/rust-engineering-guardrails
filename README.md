@@ -5,8 +5,8 @@
 *Correctness by construction. Guardrails prevent engineering mistakes; they do not impose architecture.*
 
 [![CI](https://github.com/brunoulis/rust-engineering-guardrails/actions/workflows/skill-ci.yml/badge.svg)](https://github.com/brunoulis/rust-engineering-guardrails/actions/workflows/skill-ci.yml)
-![Skill v1.5.0](https://img.shields.io/badge/skill-v1.5.0-orange?style=flat-square)
-![Auditor v1.4.0](https://img.shields.io/badge/auditor-v1.4.0-blue?style=flat-square)
+![Skill v1.6.0](https://img.shields.io/badge/skill-v1.6.0-orange?style=flat-square)
+![Auditor v1.5.0](https://img.shields.io/badge/auditor-v1.5.0-blue?style=flat-square)
 ![Auditor MSRV 1.96](https://img.shields.io/badge/MSRV-1.96-informational?style=flat-square)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
@@ -140,7 +140,7 @@ rust-guardrails gate . --repeat 5            # flaky or concurrency fix: 5 clean
 - `--cargo-arg ARG` forwards feature flags to Clippy and tests.
 - `--runner cargo|nextest|auto` selects the test runner for `gate` (default `cargo`). Explicit `--runner nextest` fails cleanly with install guidance when `cargo-nextest` is missing; nextest runs unit/integration tests (`doctests` are not run by nextest).
 - `--format pr` renders a compact GitHub PR Markdown comment table for both `report` and `gate`.
-- The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It also stores fixture hashes, the known-diff count, and untested error paths with the detection version that found them (`error_detection`). It is created on the first passing gate and raised on every later pass; a failing gate never lowers it.
+- The test-count baseline lives at `.rust-guardrails/gate-baseline.json` (override with `--gate-baseline FILE`; commit it). It also stores fixture hashes, the known-diff count, and untested error paths with the detection version that found them (`error_detection`). It is created on the first passing gate and raised on every later pass unless `--no-update-baseline` is passed (for parallel worktree workers or read-only CI); a failing gate never lowers it.
 - The committed version (`HEAD`) counts as well: `gate` enforces the stricter of the working copy and `HEAD`, so editing or deleting the working copy has no effect. Intended reductions require a person to commit the lowered or deleted file.
 - The same rules can live in `.rust-rails.toml` under `[gate]` (`write_scope`, `pure`, `fixtures`, `original`, `port`); see [templates/rust-rails.toml](templates/rust-rails.toml).
 - Counting is syntactic: `#[test]`-like attributes and `assert*!`/`debug_assert*!`/`prop_assert*!` in test code; tests generated inside macros such as `proptest!` are not counted. A weakened assert is caught only as a drop in strong asserts (`assert_eq!` → `assert!(r.is_ok())` fails; weakening an unrated `assert!(x > 0)` is not detected).
@@ -313,7 +313,7 @@ Read [`SKILL.md`](SKILL.md) first, then load only the reference you need (for ex
 | [`profiles/`](profiles/README.md) | Domain emphasis for `service`, `engine`, `library`, `ffi`, and `prototype` |
 | [`policies/`](policies/) | Source scope, project profile, continuous refactoring, security, and evidence assessment |
 | [`references/`](references/) | Conditional deep dives (ownership, async, concurrency, FFI, parity, performance, UI) |
-| [`templates/`](templates/) | `.rust-rails.toml`, `refactor-plan.md`, `crate-decision.md`, CI workflow, agent rule snippets |
+| [`templates/`](templates/) | `.rust-rails.toml`, `refactor-plan.md`, `crate-decision.md`, CI workflow, agent rule snippets, opt-in [subagent templates](templates/subagents/README.md) |
 | [`scripts/`](scripts/) | RAM/disk-safe wrappers (`run-guardrails.*`) and Cargo cache cleaner (`clean-cache.*`) |
 | [`tools/rust-guardrails/`](tools/rust-guardrails/) | Independent `rust-guardrails` auditor crate (`ast` default + zero-dep core) |
 | [`contracts/`](contracts/README.md) | Optional shared family export schema (`guardrails-report.schema.json`) |

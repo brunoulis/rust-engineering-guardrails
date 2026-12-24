@@ -972,3 +972,72 @@ fn three_tools_in_one_repository() {
     assert!(out.contains("FAIL  port-overlap"), "{out}");
     assert!(out.contains("rust/textkit-rs") && out.contains(".fast/ports/slugify"), "{out}");
 }
+
+#[test]
+#[cfg(feature = "ast")]
+fn no_update_baseline_enforces_ratchet_without_writing() {
+    let p = Project::new("no-update-baseline");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+
+    // Passing run with --no-update-baseline must not create the baseline file.
+    let o = p.gate(&["--no-update-baseline", "--format", "json"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    assert!(!p.baseline().exists(), "baseline should not be created");
+    assert!(out.contains("\"written\":false"), "{out}");
+    assert!(out.contains("unchanged (--no-update-baseline"), "{out}");
+
+    // Establish a baseline normally, then add a test and run with --no-update-baseline:
+    // the file must stay byte-identical.
+    assert_eq!(p.gate(&[]).status.code(), Some(0));
+    let before = std::fs::read_to_string(p.baseline()).unwrap();
+    p.write("tests/it.rs", &format!("{TESTS}\n#[test]\nfn c() {{ assert_eq!(demo::parse(\"3\"), Ok(3)); }}\n"));
+    let o = p.gate(&["--no-update-baseline"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    assert!(out.contains("baseline: unchanged (--no-update-baseline"), "{out}");
+    assert_eq!(std::fs::read_to_string(p.baseline()).unwrap(), before);
+
+    // Dropping a test must still FAIL against the existing baseline.
+    p.write("tests/it.rs", "#[test]\nfn a() {\n    assert_eq!(demo::parse(\"1\"), Ok(1));\n}\n");
+    let o = p.gate(&["--no-update-baseline"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("FAIL  test-count"), "{out}");
+    assert_eq!(std::fs::read_to_string(p.baseline()).unwrap(), before);
+
+    // Deleting the working-copy baseline while HEAD holds a committed baseline still enforces
+    // the HEAD ratchet and does not recreate the working-copy file under --no-update-baseline.
+    p.write("tests/it.rs", TESTS);
+    for args in [&["init", "-q"][..], &["config", "user.email", "t@e"], &["config", "user.name", "t"], &["add", "."], &["commit", "-q", "-m", "base"]] {
+        assert!(Command::new("git").arg("-C").arg(&p.0).args(args).status().unwrap().success());
+    }
+    std::fs::remove_file(p.baseline()).unwrap();
+    let o = p.gate(&["--no-update-baseline"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    assert!(!p.baseline().exists(), "working-copy baseline must not be recreated");
+    p.write("tests/it.rs", "#[test]\nfn a() {\n    assert_eq!(demo::parse(\"1\"), Ok(1));\n}\n");
+    let o = p.gate(&["--no-update-baseline"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains("FAIL  test-count"));
+}
+
+#[test]
+#[cfg(feature = "ast")]
+fn renaming_outside_file_into_write_scope_still_fails() {
+    let p = Project::new("rename-write-scope");
+    p.write("src/lib.rs", CLEAN_LIB);
+    p.write("tests/it.rs", TESTS);
+    p.write("README.md", "# outside scope content that git would match as rename\n");
+    for args in [&["init", "-q"][..], &["config", "user.email", "t@e"], &["config", "user.name", "t"], &["add", "."], &["commit", "-q", "-m", "init"]] {
+        assert!(Command::new("git").arg("-C").arg(&p.0).args(args).status().unwrap().success());
+    }
+    assert!(Command::new("git").arg("-C").arg(&p.0).args(["mv", "README.md", "src/README.md"]).status().unwrap().success());
+    let o = p.gate(&["--write-scope", "src/**", "--no-update-baseline"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("FAIL  write-scope"), "{out}");
+    assert!(out.contains("README.md: outside gate.write_scope"), "{out}");
+}

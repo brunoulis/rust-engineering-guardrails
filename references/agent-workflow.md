@@ -1,5 +1,17 @@
 # Agent orchestration, review, token efficiency and handoff
 
+## Topology decision matrix
+
+Pick the smallest topology that matches the risk and independence of the work. Multi-agent overhead is justified only when parallelism or clean-context independence pays for its tokens and merge cost.
+
+| Situation | Topology | Why |
+| --- | --- | --- |
+| Focused edit (1 module, 1 root cause, low risk) | **Single agent (linear)** | Fastest turnaround; zero coordination or merge cost |
+| Multi-crate audit, broad discovery, or independent checks | **Read-only fan-out** | Safe parallelism with no file contention or Cargo build locks |
+| Shared contract, public API, or workspace topology change | **Sequential pipeline** (Design → Implement → Independent Review) | Prevents parallel workers from inventing incompatible types or traits |
+| 2+ independent failure classes or disjoint crate/module slices | **Parallel writers in isolated worktrees** (`--write-scope` + `--no-update-baseline`) | Keeps diffs clean and mechanically bounded before coordinator merge |
+| Public API, serialization, concurrency, `unsafe`/FFI, deep refactor, or release | **Implementer + clean-context adversarial reviewer** | Eliminates confirmation bias before handoff |
+
 ## Architecture before implementation (but not over-specification)
 
 For substantial work, an architect agent or planning pass must capture: invariants, constraints, hot path budgets, alternative designs and how to prove results. Ask pointed questions of the proposal: Who owns mutable state? Which borrows overlap? What allocates per request/tick? Can queues grow? Where can execution panic? What is measured? Which observable order must be preserved?
@@ -10,16 +22,44 @@ Give the implementation agent goals and non-negotiables, but leave room to choos
 
 Before accepting "clean up Rust" or "make it professional," use `references/refactoring.md` to turn vague quality concerns into specific contracts, risks and testable outcomes. Run `rust-guardrails report` only as an evidence index: its plan ranks places to inspect, it does not decide what to change. The architect selects a small high-confidence improvement, the implementer first characterizes behavior and applies a bounded change, and the auditor checks whether it actually improved the intended quality dimension without increasing complexity elsewhere. Choose `audit`, `refactor` or `deep-refactor` based on evidence; do not silently upgrade scope. A single cohesive crate is often preferable to a gratuitous workspace.
 
-## Suggested roles (parallelism optional)
+## Work partitioning and suggested roles
 
+- **Coordinator**: owns the plan, freezes shared contracts/`Cargo.toml` changes on the base branch before fanning out writers, verifies delegated P0/P1 audit findings against code, merges slices in order, and runs the single integrated `gate`.
 - **Architect**: compare alternatives and produce a short, falsifiable design. For quality debt, classify confirmed vs suspected findings, define refactor scope and use `templates/refactor-plan.md`. Complexity should be earned.
-- **Implementer**: make coherent changes, preserve tests, record evidence. Refuse a superficial borrow-checker workaround without examining alternatives.
-- **Auditor**: separate context/agent from implementer; actively seek counterexamples and hidden state, allocations, concurrency and nondeterminism.
+- **Implementer**: make coherent changes within its declared write scope, preserve tests, record evidence. Refuse a superficial borrow-checker workaround without examining alternatives.
+- **Auditor / Adversarial Reviewer**: separate context/agent from implementer; actively seek counterexamples and hidden state, allocations, concurrency and nondeterminism.
 - **Performance reviewer**: verify workload and numbers rather than repeating claimed speedups. Can be combined with auditor on small tasks.
 
-When many failures need fixing, split the work by **kind of failure** (one distinct difference or error class per agent), not by file: one cause usually spans files, and two agents on the same cause collide. Before opening a new fix, check `rust/RULES.md` and the known bugs, so a repeat of a known failure goes to the fix that already exists.
+Partition rules:
 
-Using multiple agents is not a requirement; it costs tokens and coordination overhead. A fresh skeptical second pass is the key independence requirement for high-risk changes.
+- When many failures need fixing, split by **kind of failure** (one distinct difference or error class per agent) or by **disjoint crate/module boundary**, never two writers on the same root cause or shared manifest (`Cargo.toml`, `Cargo.lock`, workspace root `lib.rs`).
+- Freeze any shared type, trait, or error enum change on the base commit first; only then spawn parallel writers against that base.
+- Check `rust-guardrails rules .` (`rust/RULES.md`) and known bugs before opening a new fix so repeats route to the established rule.
+- Size concurrent builds to the host's RAM/CPU budget (use `scripts/run-guardrails.sh` / `--low-memory` / `--jobs N`).
+
+## Worker brief contract
+
+Give every delegated subagent the same six ordered fields (see [subagents](subagents.md) for role kits, `BLOCKED` escalation, resume-vs-respawn rules, and opt-in [templates/subagents/](../templates/subagents/README.md)) so workers stay inside scope and return compact, verifiable results:
+
+```text
+Mode/Profile: <audit|implement|refactor> / <service|engine|library|ffi|prototype>
+Objective:    <1-2 sentences: observable outcome and the oracle>
+Write scope:  READ-ONLY | <exact globs, e.g. crates/foo/src/** and crates/foo/tests/**>
+Base & Rules: <base commit SHA/ref>; relevant rust/RULES.md items; what NOT to touch
+Verify:       <exact command; writers pass repeatable --write-scope <glob> flags (e.g. --write-scope crates/foo/src/** --write-scope crates/foo/tests/**) --base <ref> --no-update-baseline>
+Return:       five-line deliverable (Scope, Change, Checks, Perf, Risks) + exact file:line evidence
+```
+
+- Read-only workers edit nothing and leave no scratch files in the repository.
+- Writer workers run `gate` with `--write-scope` and `--no-update-baseline` so parallel branches never conflict on `.rust-guardrails/gate-baseline.json`.
+- Workers never paste raw `--format json`, `markdown`, or `guardrails` dumps into their reply to the coordinator.
+
+## Coordinator integration and stall protocol
+
+1. **Verify delegated leads**: after a read-only audit fan-out, inspect the actual code for every reported blocker/high finding before adopting or escalating it.
+2. **Integrate in dependency order**: land shared types/interfaces first, then merge independent worker branches one by one, checking for cross-boundary drift (duplicated helpers, mismatched error types, inconsistent feature flags).
+3. **Run one integrated `gate`**: once all slices are merged into the coordinator's working tree, run `rust-guardrails gate .` **without** `--no-update-baseline` so workspace-wide compilation, tests, cross-tool checks (`port-overlap`, `fast-anything-sync` at repo root), and the single `.rust-guardrails/gate-baseline.json` ratchet update happen cleanly.
+4. **Stop on `stalled:`**: if `gate` prints `stalled:` (3 consecutive changes without lowering failing items), stop delegating retry loops and present the failing checks and options to the user.
 
 ## Use what the harness offers
 
@@ -29,17 +69,31 @@ Use a row only when the harness has that tool; the skill works without any of th
 | --- | --- |
 | Language server (rust-analyzer) | Callers, implementations and types before changing a signature, instead of a text search. Its diagnostics guide the edit; they do not replace `gate`. |
 | Background commands | A `gate` or build that takes minutes. Do not edit Rust files while it runs, since its result covers the source it started from, and hand off only after reading that result. |
-| Subagents | The independent review of a change that needs the full record. Give a fresh one the base revision, the diff and the prompt below, not your conclusions. |
-| Isolated worktrees | Two or more agents that write at the same time. Each worktree has its own `target/`, so count the disk and run one Cargo build at a time on a small machine. |
+| Subagents | Read-only multi-crate audit fan-out, parallel disjoint writers, or clean-context adversarial review. Use the role kits and `BLOCKED`/resume lifecycle in [subagents](subagents.md) (or opt-in [templates/subagents/](../templates/subagents/README.md)); always pass the 6-field brief, and for review pass base rev, diff, and oracle—not your conclusions. |
+| Isolated worktrees | Two or more agents that write at the same time. Each worktree has its own `target/`, so count the disk, pass `--no-update-baseline` inside workers, and on tight RAM (`--low-memory`, which implies `--jobs 1`) serialize `gate` runs one at a time or let workers run scoped `cargo check`/tests while the coordinator gates sequentially. |
 | Stop hook (Claude Code) | Asking for `gate` when Rust changed since its last pass. The user opts in: [INSTALL](../INSTALL.md#optional-claude-code-stop-hook). |
 
-After the context is compacted, reread `SKILL.md` and `rust-guardrails rules .` before the next edit.
+## Context capsule and compaction recovery
+
+During long or multi-agent sessions, keep a compact 5-line state capsule in your working notes (updated when workers start, merge, or finish):
+
+```text
+Goal/Oracle:  <what defines done + oracle>
+Base rev:     <SHA/ref>
+Workers:      <name -> worktree/branch -> write-scope -> status>
+Decisions:    <closed design choices + rules added to rust/RULES.md>
+Next gate:    <pending verification or merge step>
+```
+
+After the context is compacted, reread `SKILL.md`, `rust-guardrails rules .`, and the state capsule before the next edit or worker dispatch.
 
 ## Trigger / refresh sequence
 
 Read `SKILL.md` at the start of a Rust change; re-load the relevant reference when: a borrow checker error leads to a new clone/take/interior-mutability choice; an allocation enters a known hot loop; concurrency topology changes; porting a state machine; a benchmark is used to support a claim; or reviewers return findings. At handoff, re-run the checklist rather than relying on the skill being buried in a long context.
 
 ## Independent review prompt
+
+Pass only the base revision, the diff, the oracle, and the actual checks run—omit the implementer's rationale or conclusions.
 
 ```text
 You are an adversarial Rust reviewer, independent of the implementation agent.
@@ -65,6 +119,8 @@ A Reddit commenter described many duplicate workspaces and large disk-write volu
 - Reuse a tracked workspace and coherent Cargo target-cache strategy; avoid creating repeated duplicate package trees and installing the same dependencies per agent.
 - Do **not** run `cargo clean`, delete `target/`, or replace lockfiles as a casual workaround. Obtain permission for disruptive cleanup.
 - Avoid simultaneous cargo commands that contend on the same `target` lock when they provide no speed benefit. Consider isolating targets only when contention actually justifies the disk cost.
+- Keep `.rust-guardrails/gate-baseline.json` owned by the coordinator: parallel worktree workers pass `--no-update-baseline` so baseline updates never collide on merge.
+- When `rust-anything` and `fast-anything` coexist in a repository, workers may gate inside their port crate, but the coordinator must run `rust-guardrails gate .` at the repository root so `port-overlap` and `fast-anything-sync` execute.
 - Measure incremental `cargo check` and disk consumption when turnaround time is a constraint. Keep build artifacts and skill docs out of the agent context unless needed.
 
 ## Standard deliverable

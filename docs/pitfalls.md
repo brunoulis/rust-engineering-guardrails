@@ -42,6 +42,8 @@ Mistakes already made in this repository, each with the rule that prevents it. K
 
 **`error-tests` saw only `Err(..)`, so a crate whose errors came from `ok_or_else` reported 0 error paths.** Teaching a baselined check to see more would then have failed every project with a committed baseline. Give the new hits their own signal and record the detection version: accept only what the old version could not see, once, even while `HEAD` still holds the old baseline.
 
+**`git diff --name-only` hid renamed source paths from `write-scope`.** Renaming an out-of-scope file into `--write-scope` reported only the destination path and passed. Pass `--no-renames` to `git diff --name-only` so both the removed source and the added destination are checked, and keep a rename regression test.
+
 ## Editing and history
 
 **A `perl -pi` diagnostic `print` ended up inside a source file,** and `git checkout` could not restore a file that was never committed. Edit with exact replacements; back up untracked files before an experiment, and check `git diff` after any scripted edit.

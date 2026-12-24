@@ -88,8 +88,11 @@ GATE (exit 0 only when every check passes; one line per check, a fix: line per f
   --base REF            revision the write scope and port sync compare with (default HEAD)
   --cargo-arg ARG       extra argument for cargo clippy and cargo test (repeatable, e.g. --all-features)
   --gate-baseline FILE  test-count baseline (default ROOT/.rust-guardrails/gate-baseline.json);
-                       rewritten after every passing gate; its committed version counts too,
-                       so accepting fewer tests or changed fixtures means committing it.
+                       rewritten after every passing gate unless --no-update-baseline is set;
+                       its committed version counts too, so accepting fewer tests or changed
+                       fixtures means committing it.
+  --no-update-baseline check against the existing baseline without writing or updating it
+                       (for parallel worktree workers and read-only CI)
   stalled               printed when 3 changes in a row did not reduce the failing items:
                        stop and show the user what still fails (history: .rust-guardrails/)
 
@@ -203,6 +206,8 @@ pub struct Opts {
     pub max_cycles: Option<usize>,
     pub cargo_args: Vec<String>,
     pub gate_baseline: Option<PathBuf>,
+    /// gate: verify against existing baseline without writing updates (worker/CI mode).
+    pub no_update_baseline: bool,
     pub add_rules: Vec<String>,
     pub force: bool,
     pub dry_run: bool,
@@ -274,6 +279,7 @@ impl Opts {
             max_cycles: None,
             cargo_args: vec![],
             gate_baseline: None,
+            no_update_baseline: false,
             add_rules: vec![],
             force: false,
             dry_run: false,
@@ -388,6 +394,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--base" => o.base = Some(next(&mut args, &a)?),
             "--accept-fixture" => o.accept_fixtures.push(next(&mut args, &a)?.replace('\\', "/")),
             "--gate-baseline" => o.gate_baseline = Some(PathBuf::from(next(&mut args, &a)?)),
+            "--no-update-baseline" => o.no_update_baseline = true,
             "--repeat" => {
                 let v = next(&mut args, &a)?;
                 o.repeat = v.parse::<usize>().ok().filter(|n| *n >= 1).ok_or("--repeat needs a positive number")?;
@@ -468,6 +475,7 @@ fn validate(o: &Opts) -> Result<(), String> {
     let gate_only = !o.skip.is_empty()
         || !o.cargo_args.is_empty()
         || o.gate_baseline.is_some()
+        || o.no_update_baseline
         || !o.write_scope.is_empty()
         || !o.original.is_empty()
         || !o.port.is_empty()
@@ -476,7 +484,7 @@ fn validate(o: &Opts) -> Result<(), String> {
         || o.repeat != 1
         || !o.accept_fixtures.is_empty();
     if o.cmd != Cmd::Gate && gate_only {
-        return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --write-scope, --original, --port, --pure, --base and --accept-fixture are only supported by gate".into());
+        return Err("--skip, --repeat, --cargo-arg, --gate-baseline, --no-update-baseline, --write-scope, --original, --port, --pure, --base and --accept-fixture are only supported by gate".into());
     }
     if o.cmd != Cmd::Gate && o.explicit.iter().any(|f| f == "--runner") {
         return Err("--runner is only supported by gate".into());
@@ -620,5 +628,12 @@ mod tests {
         assert_eq!(p("report . --once").unwrap_err(), "--interval-ms, --once and --max-cycles are only supported by watch");
         assert_eq!(p("report . --interval-ms 200").unwrap_err(), "--interval-ms, --once and --max-cycles are only supported by watch");
         assert_eq!(p("report . --max-cycles 1").unwrap_err(), "--interval-ms, --once and --max-cycles are only supported by watch");
+    }
+
+    #[test]
+    fn no_update_baseline_is_gate_only() {
+        assert!(p("gate . --no-update-baseline").unwrap().no_update_baseline);
+        assert!(!p("gate .").unwrap().no_update_baseline);
+        assert!(p("report . --no-update-baseline").is_err());
     }
 }

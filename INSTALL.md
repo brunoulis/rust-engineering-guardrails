@@ -164,6 +164,10 @@ It asks once per state of the source, and stays silent while Claude continues be
 
 For Rust navigation and diagnostics in Claude Code, the official [`rust-analyzer-lsp`](https://code.claude.com/docs/en/plugins/code-intelligence) plugin works alongside this skill.
 
+## Optional subagent templates
+
+For hosts that support custom subagents, [templates/subagents/](templates/subagents/README.md) provides three opt-in role definitions (`rust-auditor`, `rust-implementer`, `rust-reviewer`) paired with [references/subagents.md](references/subagents.md). In Claude Code, copy the desired files into `.claude/agents/` (project) or `~/.claude/agents/` (personal); on Antigravity, Codex, or Cursor, paste the role body with the 6-field brief. Installing the skill never writes to `.claude/agents/` automatically.
+
 ## Optional project routing and maintenance
 
 If persistent project guidance is wanted, merge the language-scoped paragraph from [the routing template](templates/always-on-agent-rule.md) into the existing `AGENTS.md`/`CLAUDE.md` or supported host configuration. Preserve existing instructions.

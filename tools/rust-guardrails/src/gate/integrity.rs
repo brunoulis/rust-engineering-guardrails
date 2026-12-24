@@ -313,7 +313,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
 /// the gate and `rules --add` write are left out.
 pub fn changed_files(o: &Opts) -> Result<BTreeSet<String>, String> {
     let base = o.base.as_deref().unwrap_or("HEAD");
-    let mut files = git(&o.root, &["diff", "--name-only", "--relative", "-z", base, "--"])?;
+    let mut files = git(&o.root, &["diff", "--name-only", "--no-renames", "--relative", "-z", base, "--"])?;
     files.extend(git(&o.root, &["ls-files", "--others", "--exclude-standard", "-z"])?);
     let exempt = |f: &str| f.starts_with(".rust-guardrails/") || f.contains("/.rust-guardrails/") || f == "rust/RULES.md" || f.ends_with("/rust/RULES.md");
     Ok(files.into_iter().filter(|f| !exempt(f)).collect())
