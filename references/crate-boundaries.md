@@ -25,7 +25,7 @@ If an existing single crate has only `src/main.rs`, it may be sufficient to intr
 | --- | --- | --- | --- |
 | **A. Keep one crate, refactor modules/state** | Private modules, smaller borrowed types and functions | Most ownership/organization issues; fast iteration | No strong enforced dependency separation |
 | **B. One package, `lib.rs` + `main.rs`** | Library API separate from binary adapter | Reusable/testable core within one package | New explicit internal API, but minimal overhead |
-| **C. Multiple crates in one workspace** | Compile/dependency boundaries between cohesive components | Meaningful reusable subsystem; enforceable I/O boundary; feature or build isolation | Public API maintenance, more Cargo metadata, dependency/feature coordination |
+| **C. Multiple crates in one workspace** | Compile/dependency boundaries between cohesive components | Meaningful reusable subsystem; enforceable I/O boundary; feature or build isolation; multiple related crates/services sharing one `target/` and `Cargo.lock` | Public API maintenance, more Cargo metadata, dependency/feature coordination |
 | **D. Independently versioned crates/repos** | Independent build, packaging and release lifecycles | Actual different consumers/maintainers/release needs | Highest maintenance, compatibility and publish cost |
 
 Compare option A **even for a large source file**. If B solves the problem, don't jump to C. Option D needs independent lifecycle evidence, not simply more code.
@@ -40,7 +40,7 @@ For each candidate boundary record **specific evidence** (paths, dependency edge
 4. **Ownership & data flow:** Does extraction clarify ownership and borrow scopes? Would it introduce serialization, clones, locks, dynamic dispatch or cross-component circular borrow hacks?
 5. **Independent testing:** Can the component be tested in isolation with meaningful fixtures, without needing full runtime setup? Could equivalent tests stay in-module?
 6. **Reuse & API stability:** Are there multiple *real* consumers? Is a shared API worth maintaining? Public API exposure is a cost, not a free improvement.
-7. **Compilation & features:** Are bottlenecks proven with representative cold/warm timings? Can expensive dependencies/features be isolated? A split can **increase** compile and link work; Cargo may unify features across workspace builds.
+7. **Compilation & features:** Are bottlenecks proven with representative cold/warm timings? Can expensive dependencies/features be isolated? A split can **increase** compile and link work; Cargo may unify features across workspace builds. Conversely, when a repository already owns multiple separate crates or services, consolidating them into one Cargo workspace shares a single `target/` directory and a single `Cargo.lock`, avoiding duplicate multi-GB dependency builds and lockfile drift.
 8. **Operational lifecycle:** Must the component target `no_std`, another platform, a different release cadence, separate safety policy or independently deployed binary?
 9. **Risk & migration cost:** Test coverage, serialization/ABI stability, data migration, repository conventions, CI and team familiarity.
 

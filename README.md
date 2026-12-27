@@ -259,6 +259,7 @@ For RAM- and disk-constrained machines, prefer the bundled wrapper scripts over 
   <skill>/scripts/clean-cache.sh ~/Development --sweep
   ```
   Defaults to 14-day retention + 25 GB LRU cap; also supports `--older-than-days`, `--budget-gb`, `--include-cargo-cache`, `--all`, and `--if-over-mb N`. Never follows symlinks and never removes a `target/` directory without a sibling `Cargo.toml`.
+- **Build-speed & disk hygiene ([references/verification.md](references/verification.md#build-speed-memory-and-disk-cache-hygiene)):** prefer scoped `cargo check` / `cargo clippy` over `cargo build` during iteration, suggest lightweight `[profile.dev]` debuginfo (`"line-tables-only"` or `0`) for new projects, document opt-in `sccache` and OS-appropriate fast linkers (`mold`/`lld` on Linux, `lld-link` on Windows, native Xcode `ld` on macOS) in `~/.cargo/config.toml`, and note `cargo sweep --time 30` / `cargo cache -a` as optional ecosystem alternatives.
 
 ## Using it with rust-anything and fast-anything
 

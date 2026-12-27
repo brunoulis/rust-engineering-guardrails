@@ -16,10 +16,29 @@ cargo build --release --timings
 
 Caveats: `--all-features` may be impossible when mutually exclusive features or target constraints exist; choose valid feature combinations. `-D warnings` is strict and may surface existing debt; don't silently disable it or claim success. `cargo build --timings` is optional and for compile-time analysis. Test performance in release mode with representative inputs.
 
-### Memory and disk-cache hygiene
+### Build speed, memory, and disk-cache hygiene
 
-- On machines with <= 8 GB total or < 2 GB free RAM, run Cargo commands sequentially (never concurrently), pass `--low-memory` (or `--jobs N`) to `rust-guardrails report` / `gate`, or launch through `scripts/run-guardrails.sh` / `scripts/run-guardrails.ps1` (which set `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `CARGO_INCREMENTAL=0` and enforce RAM/disk guards).
-- Cargo `target/` directories can grow to 100–300 GB across workspaces because Cargo never removes stale artifact hashes in `target/*/deps/` and `target/*/build/` after toolchain, feature or `Cargo.lock` updates, and each repo/worktree keeps its own copy. Outside read-only audits, run `scripts/clean-cache.sh [ROOT] --sweep` (14-day retention + 25 GB LRU budget) to keep active projects warm while pruning stale hashes in active `target/` dirs and deleting inactive/oldest `target/` dirs. Add `--include-cargo-cache` to also clean stale `$CARGO_HOME/registry/src` and `git/checkouts` (never touches `bin/` or credentials). Supports `--dry-run`, `--older-than-days <N>`, `--budget-gb <G>`, `--if-over-mb <MB>`, and `--all`. Only removes `target/` beside a `Cargo.toml`. On Windows, use `scripts/clean-cache.ps1`.
+- **Fast iteration (`cargo check` / `cargo clippy` before `cargo build`):** during edit-compile loops, prefer scoped `cargo check -p <pkg> --all-targets` or `cargo clippy -p <pkg> --all-targets` over `cargo build` to validate types, borrows, and lints without emitting heavy binaries or paying link cost. Reserve `cargo build` and `cargo test` for executing tests, running binaries, or final verification.
+- **Lightweight dev debuginfo (`[profile.dev]`):** when creating a new project—or when disk bloat or slow dev links are an explicit concern (never edit an existing project's `Cargo.toml` silently during unrelated work or read-only audits)—suggest trimming full dev debuginfo to cut `target/` size and disk I/O:
+  ```toml
+  [profile.dev]
+  debug = "line-tables-only" # Keeps file:line in backtraces at a fraction of full debuginfo; use `debug = 0` when neither debugger symbols nor line numbers are needed
+  ```
+  When full debugger inspection (`lldb`/`gdb`) is needed only for local crates, `[profile.dev.package."*"]` with `debug = 0` strips dependency debuginfo while preserving local symbols. Note that `debug = 0` omits line numbers from panic backtraces and rich debugger variables.
+- **Opt-in global build cache and fast linkers (`~/.cargo/config.toml`):** when the user asks to speed up builds or share dependency compilation across repositories/worktrees, suggest machine-level configuration **without assuming tools are installed or editing `~/.cargo/config.toml` automatically**:
+  - **`sccache` (`rustc-wrapper = "sccache"`):** shares compiled dependency artifacts across projects and worktrees. Trade-off: `sccache` does not cache Cargo incremental compilation (`CARGO_INCREMENTAL=1`), so it pays off most with `CARGO_INCREMENTAL=0`, CI, worktrees, or repeated dependency builds across repositories.
+  - **Fast linkers by OS:** recommend `mold` (or `lld` / `rust-lld`) on **Linux** and `lld-link` (`lld`) on **Windows (MSVC)**. On **macOS**, keep Apple's modern native `ld` (Xcode 15+) by default rather than forcing `ld64.lld`, which can hit SDK, framework, or code-signing issues.
+  ```toml
+  # Optional user-level ~/.cargo/config.toml (verify tools are installed first)
+  [build]
+  rustc-wrapper = "sccache"
+
+  [target.x86_64-unknown-linux-gnu]
+  linker = "clang"
+  rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+  ```
+- **Low-RAM execution:** on machines with <= 8 GB total or < 2 GB free RAM, run Cargo commands sequentially (never concurrently), pass `--low-memory` (or `--jobs N`) to `rust-guardrails report` / `gate`, or launch through `scripts/run-guardrails.sh` / `scripts/run-guardrails.ps1` (which set `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `CARGO_INCREMENTAL=0` and enforce RAM/disk guards).
+- **Safe cache maintenance (avoid manual `rm -rf target/`):** Cargo `target/` directories can grow to 100–300 GB across workspaces because Cargo never removes stale artifact hashes in `target/*/deps/` and `target/*/build/` after toolchain, feature, or `Cargo.lock` updates, and each repo/worktree keeps its own copy. Avoid manually deleting active `target/` folders (which wipes warm caches); outside read-only audits, prefer the bundled zero-dependency cleaner `scripts/clean-cache.sh [ROOT] --sweep` (14-day retention + 25 GB LRU budget, keeping active projects warm while pruning stale hashes in active `target/` dirs and deleting inactive/oldest `target/` dirs). Add `--include-cargo-cache` to also clean stale `$CARGO_HOME/registry/src` and `git/checkouts` (never touches `bin/` or credentials). Supports `--dry-run`, `--older-than-days <N>`, `--budget-gb <G>`, `--if-over-mb <MB>`, and `--all`, and only removes `target/` beside a `Cargo.toml` (Windows: `scripts/clean-cache.ps1`). When the user already uses ecosystem CLI tools instead, `cargo sweep --time 30` (stale `target/` artifacts) and `cargo cache -a` (global `$CARGO_HOME` caches) are equivalent opt-in alternatives—do not assume they are installed.
 
 ## Verification matrix
 
