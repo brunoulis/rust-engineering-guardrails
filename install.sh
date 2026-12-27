@@ -739,6 +739,16 @@ else
   fi
 fi
 
+for sname in $selected_skills; do
+  if [ "$sname" != "$CORE_SKILL" ]; then
+    skill_check="$staging_src/skills/$sname/SKILL.md"
+    if [ ! -f "$skill_check" ]; then
+      printf 'Error: missing companion skill file: %s\n' "$skill_check" >&2
+      exit 1
+    fi
+  fi
+done
+
 # Copy lightweight runtime payload for core skill (excludes .git, docs, examples, target, tests, baselines, skills).
 copy_runtime_payload() {
   src=$1

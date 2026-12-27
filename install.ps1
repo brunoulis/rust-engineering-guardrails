@@ -300,7 +300,7 @@ if ($CoreOnly) {
   $selectedSkills.Add($CoreSkill)
 } elseif ($hasSkillList) {
   foreach ($raw in $rawSkillTokens) {
-    $trimmed = $raw.Trim()
+    $trimmed = $raw.Trim().ToLowerInvariant()
     if (-not $trimmed) { continue }
     if ($AllSkills -notcontains $trimmed) {
       throw "Unknown skill '$trimmed'. Run -ListSkills to see valid names."
@@ -496,6 +496,15 @@ try {
     $stagingSrc = $candidate.FullName
   }
 
+  foreach ($skillId in $selectedSkills) {
+    if ($skillId -ne $CoreSkill) {
+      $skillCheck = Join-Path (Join-Path $stagingSrc 'skills') $skillId
+      if (-not (Test-Path -LiteralPath (Join-Path $skillCheck 'SKILL.md') -PathType Leaf)) {
+        throw "Missing companion skill file: $skillCheck\SKILL.md"
+      }
+    }
+  }
+
   $totalBytes = 0
   foreach ($skillId in $selectedSkills) {
     $canon = Get-AgentTargetDir -AgentName 'agents' -ScopeName $scope -ProjDir $Project -SkillDirName $skillId
@@ -533,9 +542,6 @@ try {
     } else {
       $skillsRoot = Join-Path $stagingSrc 'skills'
       $skillSrc = Join-Path $skillsRoot $skillId
-      if (-not (Test-Path -LiteralPath (Join-Path $skillSrc 'SKILL.md') -PathType Leaf)) {
-        throw "Missing companion skill file: $skillSrc\SKILL.md"
-      }
       Get-ChildItem -LiteralPath $skillSrc -Force | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $payloadDir $_.Name) -Recurse -Force
       }
