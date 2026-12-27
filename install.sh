@@ -1,14 +1,18 @@
 #!/bin/sh
 set -eu
 
-# Universal one-command, memory-safe installer for rust-engineering-guardrails.
+# Universal one-command, memory-safe installer for the rust-engineering-guardrails 3-skill suite.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh
 #   curl -fsSL ... | sh -s -- --project . --agent claude-code,cursor
+#   curl -fsSL ... | sh -s -- --core-only
+#   curl -fsSL ... | sh -s -- --skill rust-gpui-guardrails,rust-gpui-design-system
 #
 # Never reads interactively from stdin (safe for `curl ... | sh`).
 
-SKILL_NAME="rust-engineering-guardrails"
+CORE_SKILL="rust-engineering-guardrails"
+COMPANION_SKILLS="rust-gpui-guardrails rust-gpui-design-system"
+ALL_SKILLS="$CORE_SKILL $COMPANION_SKILLS"
 REPO_OWNER="brunoulis"
 REPO_NAME="rust-engineering-guardrails"
 DEFAULT_REF="main"
@@ -19,6 +23,8 @@ MANIFEST_NAME=".install-manifest"
 scope="${RUST_RAILS_SCOPE:-global}"
 project_dir="${RUST_RAILS_PROJECT:-.}"
 requested_agents="${RUST_RAILS_AGENTS:-}"
+requested_skills="${RUST_RAILS_SKILLS:-}"
+core_only="${RUST_RAILS_CORE_ONLY:-0}"
 install_all="${RUST_RAILS_ALL:-0}"
 use_copy="${RUST_RAILS_COPY:-0}"
 with_tool="${RUST_RAILS_WITH_TOOL:-0}"
@@ -28,6 +34,8 @@ jobs_override="${RUST_RAILS_JOBS:-}"
 force="${RUST_RAILS_FORCE:-0}"
 dry_run=0
 list_agents=0
+list_skills=0
+skill_flag_seen=0
 uninstall=0
 clean_cache=0
 
@@ -53,24 +61,28 @@ Options:
   --agent <list>          Comma-separated agents (repeatable).
                           Aliases: codex/antigravity -> agents, hermes-agent -> hermes
   --all                   Install links for all supported harnesses
+  --core-only             Install/uninstall only rust-engineering-guardrails
+  --skill <list>          Comma-separated suite skills (repeatable; conflicts with --core-only)
+  --list-skills           Show core and companion skills in this suite
   --copy                  Copy files into each harness instead of symlinking
-  --with-tool             Build tools/rust-guardrails (--release --locked) if safe,
+  --with-tool             Build tools/rust-guardrails (--release --locked) if safe (core only),
                           then promote binary to bin/ and delete target/ cache
-  --clean-cache           Remove any leftover tools/rust-guardrails/target/ cache
+  --clean-cache           Remove any leftover tools/rust-guardrails/target/ cache (core only)
   --jobs <N>              Override detected Cargo build jobs (>= 1)
   --ref <git-ref>         Branch, tag, or commit to download (default: main)
   --source <dir>          Install from a local directory instead of downloading
   --dry-run               Print planned actions and detected RAM without writing
   --list-agents           Show supported harnesses and target paths
-  --uninstall             Remove managed installation and symlinks only
+  --uninstall             Remove managed suite installations and symlinks only
   --force                 Overwrite an unmanaged existing skill directory, or
                           bypass the --with-tool low-RAM guard
   -h, --help              Show this help
 
 Environment overrides:
   RUST_RAILS_SCOPE (global|project), RUST_RAILS_PROJECT, RUST_RAILS_AGENTS,
-  RUST_RAILS_ALL, RUST_RAILS_COPY, RUST_RAILS_WITH_TOOL, RUST_RAILS_REF,
-  RUST_RAILS_SOURCE, RUST_RAILS_JOBS, RUST_RAILS_FORCE
+  RUST_RAILS_SKILLS, RUST_RAILS_CORE_ONLY, RUST_RAILS_ALL, RUST_RAILS_COPY,
+  RUST_RAILS_WITH_TOOL, RUST_RAILS_REF, RUST_RAILS_SOURCE, RUST_RAILS_JOBS,
+  RUST_RAILS_FORCE
 EOF
 }
 
@@ -111,35 +123,59 @@ agent_target_dir() {
   agent=$1
   sc=$2
   proj=$3
+  sname=$4
   xdg="${XDG_CONFIG_HOME:-$HOME/.config}"
   hermes_home="${HERMES_HOME:-$HOME/.hermes}"
   if [ "$sc" = "project" ]; then
     case "$agent" in
-      agents) printf '%s/.agents/skills/%s' "$proj" "$SKILL_NAME" ;;
-      claude-code) printf '%s/.claude/skills/%s' "$proj" "$SKILL_NAME" ;;
-      cursor) printf '%s/.cursor/skills/%s' "$proj" "$SKILL_NAME" ;;
-      gemini-cli) printf '%s/.gemini/skills/%s' "$proj" "$SKILL_NAME" ;;
-      opencode) printf '%s/.opencode/skills/%s' "$proj" "$SKILL_NAME" ;;
-      windsurf) printf '%s/.windsurf/skills/%s' "$proj" "$SKILL_NAME" ;;
-      copilot) printf '%s/.github/skills/%s' "$proj" "$SKILL_NAME" ;;
-      hermes) printf '%s/.hermes/skills/%s' "$proj" "$SKILL_NAME" ;;
-      roo) printf '%s/.roo/skills/%s' "$proj" "$SKILL_NAME" ;;
-      cline) printf '%s/.cline/skills/%s' "$proj" "$SKILL_NAME" ;;
+      agents) printf '%s/.agents/skills/%s' "$proj" "$sname" ;;
+      claude-code) printf '%s/.claude/skills/%s' "$proj" "$sname" ;;
+      cursor) printf '%s/.cursor/skills/%s' "$proj" "$sname" ;;
+      gemini-cli) printf '%s/.gemini/skills/%s' "$proj" "$sname" ;;
+      opencode) printf '%s/.opencode/skills/%s' "$proj" "$sname" ;;
+      windsurf) printf '%s/.windsurf/skills/%s' "$proj" "$sname" ;;
+      copilot) printf '%s/.github/skills/%s' "$proj" "$sname" ;;
+      hermes) printf '%s/.hermes/skills/%s' "$proj" "$sname" ;;
+      roo) printf '%s/.roo/skills/%s' "$proj" "$sname" ;;
+      cline) printf '%s/.cline/skills/%s' "$proj" "$sname" ;;
     esac
   else
     case "$agent" in
-      agents) printf '%s/.agents/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      claude-code) printf '%s/.claude/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      cursor) printf '%s/.cursor/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      gemini-cli) printf '%s/.gemini/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      opencode) printf '%s/opencode/skills/%s' "$xdg" "$SKILL_NAME" ;;
-      windsurf) printf '%s/.codeium/windsurf/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      copilot) printf '%s/.copilot/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      hermes) printf '%s/skills/%s' "$hermes_home" "$SKILL_NAME" ;;
-      roo) printf '%s/.roo/skills/%s' "$HOME" "$SKILL_NAME" ;;
-      cline) printf '%s/.cline/skills/%s' "$HOME" "$SKILL_NAME" ;;
+      agents) printf '%s/.agents/skills/%s' "$HOME" "$sname" ;;
+      claude-code) printf '%s/.claude/skills/%s' "$HOME" "$sname" ;;
+      cursor) printf '%s/.cursor/skills/%s' "$HOME" "$sname" ;;
+      gemini-cli) printf '%s/.gemini/skills/%s' "$HOME" "$sname" ;;
+      opencode) printf '%s/opencode/skills/%s' "$xdg" "$sname" ;;
+      windsurf) printf '%s/.codeium/windsurf/skills/%s' "$HOME" "$sname" ;;
+      copilot) printf '%s/.copilot/skills/%s' "$HOME" "$sname" ;;
+      hermes) printf '%s/skills/%s' "$hermes_home" "$sname" ;;
+      roo) printf '%s/.roo/skills/%s' "$HOME" "$sname" ;;
+      cline) printf '%s/.cline/skills/%s' "$HOME" "$sname" ;;
     esac
   fi
+}
+
+is_known_skill() {
+  case " $ALL_SKILLS " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+append_unique_skill() {
+  cand=$1
+  case " $selected_skills " in
+    *" $cand "*) ;;
+    *) selected_skills="${selected_skills:+$selected_skills }$cand" ;;
+  esac
+}
+
+skill_in_selection() {
+  cand=$1
+  case " $selected_skills " in
+    *" $cand "*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 agent_detected() {
@@ -287,6 +323,28 @@ while [ $# -gt 0 ]; do
       install_all=1
       shift
       ;;
+    --core-only)
+      core_only=1
+      shift
+      ;;
+    --skill)
+      if [ $# -lt 2 ]; then
+        printf 'Error: --skill requires a value.\n' >&2
+        exit 64
+      fi
+      requested_skills="${requested_skills:+$requested_skills,}$2"
+      skill_flag_seen=1
+      shift 2
+      ;;
+    --skill=*)
+      requested_skills="${requested_skills:+$requested_skills,}${1#--skill=}"
+      skill_flag_seen=1
+      shift
+      ;;
+    --list-skills)
+      list_skills=1
+      shift
+      ;;
     --copy)
       use_copy=1
       shift
@@ -379,12 +437,60 @@ if [ "$scope" = "project" ]; then
   project_dir=$(resolve_abs "$project_dir")
 fi
 
+if [ "$list_skills" -eq 1 ]; then
+  printf 'Suite skills (3 total):\n'
+  printf '  %-30s (core)\n' "$CORE_SKILL"
+  for s in $COMPANION_SKILLS; do
+    printf '  %-30s (companion: skills/%s)\n' "$s" "$s"
+  done
+  exit 0
+fi
+
+case "$core_only" in
+  1|true|yes) core_only=1 ;;
+  *) core_only=0 ;;
+esac
+
+if [ -n "$requested_skills" ]; then
+  skill_flag_seen=1
+fi
+
+if [ "$core_only" -eq 1 ] && [ "$skill_flag_seen" -eq 1 ]; then
+  printf 'Error: --core-only and --skill cannot be combined.\n' >&2
+  exit 64
+fi
+
+selected_skills=""
+if [ "$core_only" -eq 1 ]; then
+  selected_skills="$CORE_SKILL"
+elif [ "$skill_flag_seen" -eq 1 ]; then
+  old_ifs=$IFS
+  IFS=','
+  for raw in $requested_skills; do
+    raw_trimmed=$(printf '%s' "$raw" | tr -d '[:space:]')
+    if [ -z "$raw_trimmed" ]; then continue; fi
+    if ! is_known_skill "$raw_trimmed"; then
+      IFS=$old_ifs
+      printf 'Error: unknown skill "%s". Run --list-skills to see valid names.\n' "$raw_trimmed" >&2
+      exit 64
+    fi
+    append_unique_skill "$raw_trimmed"
+  done
+  IFS=$old_ifs
+  if [ -z "$selected_skills" ]; then
+    printf 'Error: --skill did not select any valid skill.\n' >&2
+    exit 64
+  fi
+else
+  selected_skills="$ALL_SKILLS"
+fi
+
 if [ "$list_agents" -eq 1 ]; then
   printf 'Supported harnesses (%s scope):\n' "$scope"
   for a in $ALL_AGENTS; do
     det="no"
     if agent_detected "$a"; then det="yes"; fi
-    printf '  %-12s detected=%-3s path=%s\n' "$a" "$det" "$(agent_target_dir "$a" "$scope" "$project_dir")"
+    printf '  %-12s detected=%-3s path=%s\n' "$a" "$det" "$(agent_target_dir "$a" "$scope" "$project_dir" "$CORE_SKILL")"
   done
   exit 0
 fi
@@ -434,7 +540,7 @@ else
   done
 fi
 
-canonical_dir=$(agent_target_dir "agents" "$scope" "$project_dir")
+core_canonical_dir=$(agent_target_dir "agents" "$scope" "$project_dir" "$CORE_SKILL")
 
 print_memory_summary() {
   if [ "$total_mb" -gt 0 ] && [ "$avail_mb" -gt 0 ]; then
@@ -462,41 +568,44 @@ is_managed_dir() {
 }
 
 do_uninstall() {
-  printf 'Uninstalling %s (%s scope)...\n' "$SKILL_NAME" "$scope"
+  printf 'Uninstalling selected skills (%s scope)...\n' "$scope"
   removed=0
-  for a in $ALL_AGENTS; do
-    if [ "$a" = "agents" ]; then continue; fi
-    target=$(agent_target_dir "$a" "$scope" "$project_dir")
-    if is_symlink_to "$target" "$canonical_dir"; then
+  for sname in $selected_skills; do
+    canon=$(agent_target_dir "agents" "$scope" "$project_dir" "$sname")
+    for a in $ALL_AGENTS; do
+      if [ "$a" = "agents" ]; then continue; fi
+      target=$(agent_target_dir "$a" "$scope" "$project_dir" "$sname")
+      if is_symlink_to "$target" "$canon"; then
+        if [ "$dry_run" -eq 1 ]; then
+          printf '  [dry-run] would remove symlink: %s\n' "$target"
+        else
+          rm -f "$target"
+          printf '  removed symlink: %s\n' "$target"
+        fi
+        removed=$((removed + 1))
+      elif is_managed_dir "$target"; then
+        if [ "$dry_run" -eq 1 ]; then
+          printf '  [dry-run] would remove managed copy: %s\n' "$target"
+        else
+          rm -rf "$target"
+          printf '  removed managed copy: %s\n' "$target"
+        fi
+        removed=$((removed + 1))
+      fi
+    done
+
+    if is_managed_dir "$canon"; then
       if [ "$dry_run" -eq 1 ]; then
-        printf '  [dry-run] would remove symlink: %s\n' "$target"
+        printf '  [dry-run] would remove canonical dir: %s\n' "$canon"
       else
-        rm -f "$target"
-        printf '  removed symlink: %s\n' "$target"
+        rm -rf "$canon"
+        printf '  removed canonical dir: %s\n' "$canon"
       fi
       removed=$((removed + 1))
-    elif is_managed_dir "$target"; then
-      if [ "$dry_run" -eq 1 ]; then
-        printf '  [dry-run] would remove managed copy: %s\n' "$target"
-      else
-        rm -rf "$target"
-        printf '  removed managed copy: %s\n' "$target"
-      fi
-      removed=$((removed + 1))
+    elif [ -e "$canon" ] || [ -L "$canon" ]; then
+      printf '  skipped unmanaged path: %s (use --force to remove manually)\n' "$canon" >&2
     fi
   done
-
-  if is_managed_dir "$canonical_dir"; then
-    if [ "$dry_run" -eq 1 ]; then
-      printf '  [dry-run] would remove canonical dir: %s\n' "$canonical_dir"
-    else
-      rm -rf "$canonical_dir"
-      printf '  removed canonical dir: %s\n' "$canonical_dir"
-    fi
-    removed=$((removed + 1))
-  elif [ -e "$canonical_dir" ] || [ -L "$canonical_dir" ]; then
-    printf '  skipped unmanaged path: %s (use --force to remove manually)\n' "$canonical_dir" >&2
-  fi
 
   if [ "$removed" -eq 0 ]; then
     printf 'Nothing managed to remove.\n'
@@ -509,16 +618,20 @@ if [ "$uninstall" -eq 1 ]; then
 fi
 
 if [ "$clean_cache" -eq 1 ]; then
-  skill_target="$canonical_dir/tools/rust-guardrails/target"
-  if [ -d "$skill_target" ] && [ ! -L "$skill_target" ]; then
-    if [ "$dry_run" -eq 1 ]; then
-      printf '[dry-run] would remove %s\n' "$skill_target"
-    else
-      rm -rf "$skill_target"
-      printf 'Removed leftover build cache: %s\n' "$skill_target"
-    fi
+  if ! skill_in_selection "$CORE_SKILL"; then
+    printf 'Skipping cache cleanup: %s is not in selected skills.\n' "$CORE_SKILL" >&2
   else
-    printf 'No leftover skill build cache found at %s\n' "$skill_target"
+    skill_target="$core_canonical_dir/tools/rust-guardrails/target"
+    if [ -d "$skill_target" ] && [ ! -L "$skill_target" ]; then
+      if [ "$dry_run" -eq 1 ]; then
+        printf '[dry-run] would remove %s\n' "$skill_target"
+      else
+        rm -rf "$skill_target"
+        printf 'Removed leftover build cache: %s\n' "$skill_target"
+      fi
+    else
+      printf 'No leftover skill build cache found at %s\n' "$skill_target"
+    fi
   fi
   if [ "$with_tool" -eq 0 ]; then
     exit 0
@@ -526,40 +639,47 @@ if [ "$clean_cache" -eq 1 ]; then
 fi
 
 print_memory_summary
-printf 'Scope: %s | Canonical: %s | Mode: %s\n' \
-  "$scope" "$canonical_dir" "$([ "$use_copy" -eq 1 ] && printf 'copy' || printf 'symlink')"
+printf 'Scope: %s | Mode: %s\n' \
+  "$scope" "$([ "$use_copy" -eq 1 ] && printf 'copy' || printf 'symlink')"
+printf 'Skills: %s\n' "$selected_skills"
 printf 'Harnesses: %s\n' "$selected_agents"
 
 if [ "$dry_run" -eq 1 ]; then
   printf 'Planned actions:\n'
-  printf '  [dry-run] install runtime payload -> %s\n' "$canonical_dir"
-  for a in $selected_agents; do
-    if [ "$a" = "agents" ]; then continue; fi
-    target=$(agent_target_dir "$a" "$scope" "$project_dir")
-    if [ "$use_copy" -eq 1 ]; then
-      printf '  [dry-run] copy -> %s\n' "$target"
-    else
-      printf '  [dry-run] symlink -> %s (target: %s)\n' "$target" "$canonical_dir"
-    fi
+  for sname in $selected_skills; do
+    canon=$(agent_target_dir "agents" "$scope" "$project_dir" "$sname")
+    printf '  [dry-run] install %s -> %s\n' "$sname" "$canon"
+    for a in $selected_agents; do
+      if [ "$a" = "agents" ]; then continue; fi
+      target=$(agent_target_dir "$a" "$scope" "$project_dir" "$sname")
+      if [ "$use_copy" -eq 1 ]; then
+        printf '  [dry-run] copy -> %s\n' "$target"
+      else
+        printf '  [dry-run] symlink -> %s (target: %s)\n' "$target" "$canon"
+      fi
+    done
   done
-  if [ "$with_tool" -eq 1 ]; then
+  if [ "$with_tool" -eq 1 ] && skill_in_selection "$CORE_SKILL"; then
     printf '  [dry-run] build tools/rust-guardrails (--release --locked, jobs=%d) if cargo exists and RAM >= %d MB\n' \
       "$jobs" "$MIN_TOOL_AVAIL_MB"
   fi
   exit 0
 fi
 
-if [ -e "$canonical_dir" ] || [ -L "$canonical_dir" ]; then
-  if is_managed_dir "$canonical_dir"; then
-    :
-  elif [ "$force" -eq 1 ]; then
-    printf 'Warning: overwriting existing unmanaged path %s (--force).\n' "$canonical_dir" >&2
-  else
-    printf 'Error: %s already exists and was not installed by this script.\n' "$canonical_dir" >&2
-    printf 'Inspect local changes, then re-run with --force to replace it.\n' >&2
-    exit 1
+for sname in $selected_skills; do
+  canon=$(agent_target_dir "agents" "$scope" "$project_dir" "$sname")
+  if [ -e "$canon" ] || [ -L "$canon" ]; then
+    if is_managed_dir "$canon"; then
+      :
+    elif [ "$force" -eq 1 ]; then
+      printf 'Warning: overwriting existing unmanaged path %s (--force).\n' "$canon" >&2
+    else
+      printf 'Error: %s already exists and was not installed by this script.\n' "$canon" >&2
+      printf 'Inspect local changes, then re-run with --force to replace it.\n' >&2
+      exit 1
+    fi
   fi
-fi
+done
 
 tmp_root=$(mktemp -d "${TMPDIR:-/tmp}/rust-rails.XXXXXX")
 staging_src=""
@@ -619,7 +739,7 @@ else
   fi
 fi
 
-# Copy lightweight runtime payload (excludes .git, docs, examples, target, tests, baselines).
+# Copy lightweight runtime payload for core skill (excludes .git, docs, examples, target, tests, baselines, skills).
 copy_runtime_payload() {
   src=$1
   dst=$2
@@ -659,7 +779,7 @@ copy_runtime_payload() {
   fi
 
   cat > "$dst/$MANIFEST_NAME" <<EOF
-name=$SKILL_NAME
+name=$CORE_SKILL
 repo=$REPO_OWNER/$REPO_NAME
 ref=$ref
 scope=$scope
@@ -668,40 +788,78 @@ memory_profile=$mem_profile
 EOF
 }
 
-payload_dir="$tmp_root/payload"
-copy_runtime_payload "$staging_src" "$payload_dir"
-
-canonical_parent=$(dirname "$canonical_dir")
-mkdir -p "$canonical_parent"
-rm -rf "$canonical_dir"
-mv "$payload_dir" "$canonical_dir"
-printf 'Installed canonical skill -> %s\n' "$canonical_dir"
-
-for a in $selected_agents; do
-  if [ "$a" = "agents" ]; then continue; fi
-  target=$(agent_target_dir "$a" "$scope" "$project_dir")
-  target_parent=$(dirname "$target")
-
-  if [ -e "$target" ] || [ -L "$target" ]; then
-    if is_symlink_to "$target" "$canonical_dir" || is_managed_dir "$target"; then
-      rm -rf "$target"
-    elif [ "$force" -eq 1 ]; then
-      printf 'Warning: replacing unmanaged path %s (--force).\n' "$target" >&2
-      rm -rf "$target"
-    else
-      printf 'Warning: skipping %s (%s exists and is unmanaged; use --force to replace).\n' "$a" "$target" >&2
-      continue
-    fi
+copy_companion_payload() {
+  skill_src=$1
+  dst=$2
+  sname=$3
+  license_src=${4:-}
+  if [ ! -f "$skill_src/SKILL.md" ]; then
+    printf 'Error: missing companion skill file: %s/SKILL.md\n' "$skill_src" >&2
+    exit 1
   fi
+  mkdir -p "$dst"
+  cp -R "$skill_src"/. "$dst"/
+  if [ -n "$license_src" ] && [ -f "$license_src" ]; then
+    cp "$license_src" "$dst/LICENSE"
+  fi
+  cat > "$dst/$MANIFEST_NAME" <<EOF
+name=$sname
+repo=$REPO_OWNER/$REPO_NAME
+ref=$ref
+scope=$scope
+installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')
+memory_profile=$mem_profile
+EOF
+}
 
-  mkdir -p "$target_parent"
-  if [ "$use_copy" -eq 1 ]; then
-    cp -R "$canonical_dir" "$target"
-    printf '  copied [%s] -> %s\n' "$a" "$target"
+installed_total_kb=0
+for sname in $selected_skills; do
+  canon=$(agent_target_dir "agents" "$scope" "$project_dir" "$sname")
+  payload_dir="$tmp_root/payload-$sname"
+  if [ "$sname" = "$CORE_SKILL" ]; then
+    copy_runtime_payload "$staging_src" "$payload_dir"
   else
-    ln -s "$canonical_dir" "$target"
-    printf '  linked [%s] -> %s\n' "$a" "$target"
+    copy_companion_payload "$staging_src/skills/$sname" "$payload_dir" "$sname" "$staging_src/LICENSE"
   fi
+
+  canon_parent=$(dirname "$canon")
+  mkdir -p "$canon_parent"
+  rm -rf "$canon"
+  mv "$payload_dir" "$canon"
+  printf 'Installed canonical skill -> %s\n' "$canon"
+
+  for a in $selected_agents; do
+    if [ "$a" = "agents" ]; then continue; fi
+    target=$(agent_target_dir "$a" "$scope" "$project_dir" "$sname")
+    target_parent=$(dirname "$target")
+
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      if is_symlink_to "$target" "$canon" || is_managed_dir "$target"; then
+        rm -rf "$target"
+      elif [ "$force" -eq 1 ]; then
+        printf 'Warning: replacing unmanaged path %s (--force).\n' "$target" >&2
+        rm -rf "$target"
+      else
+        printf 'Warning: skipping %s for %s (%s exists and is unmanaged; use --force to replace).\n' "$a" "$sname" "$target" >&2
+        continue
+      fi
+    fi
+
+    mkdir -p "$target_parent"
+    if [ "$use_copy" -eq 1 ]; then
+      cp -R "$canon" "$target"
+      printf '  copied [%s] -> %s\n' "$a" "$target"
+    else
+      ln -s "$canon" "$target"
+      printf '  linked [%s] -> %s\n' "$a" "$target"
+    fi
+  done
+
+  sk=$(du -sk "$canon" 2>/dev/null | awk '{ print $1 }' || printf '0')
+  case "$sk" in
+    ''|*[!0-9]*) sk=0 ;;
+  esac
+  installed_total_kb=$((installed_total_kb + sk))
 done
 
 free_disk_mb() {
@@ -711,36 +869,41 @@ free_disk_mb() {
 }
 
 if [ "$with_tool" -eq 1 ]; then
-  free_mb=$(free_disk_mb "$canonical_dir")
-  if ! command -v cargo >/dev/null 2>&1; then
-    printf 'Skipping tool build: cargo not found on PATH (skill instructions still work).\n' >&2
-  elif [ "$force" -ne 1 ] && [ "$avail_mb" -gt 0 ] && [ "$avail_mb" -lt "$MIN_TOOL_AVAIL_MB" ]; then
-    printf 'Skipping tool build: %d MB free RAM < %d MB threshold (re-run with --with-tool --force to override).\n' \
-      "$avail_mb" "$MIN_TOOL_AVAIL_MB" >&2
-  elif [ "$force" -ne 1 ] && [ "${free_mb:-0}" -gt 0 ] && [ "$free_mb" -lt "$MIN_FREE_DISK_MB" ]; then
-    printf 'Skipping tool build: %d MB free disk < %d MB threshold (re-run with --with-tool --force to override).\n' \
-      "$free_mb" "$MIN_FREE_DISK_MB" >&2
+  if ! skill_in_selection "$CORE_SKILL"; then
+    printf 'Skipping tool build: %s is not in selected skills.\n' "$CORE_SKILL" >&2
   else
-    tool_dir="$canonical_dir/tools/rust-guardrails"
-    manifest="$tool_dir/Cargo.toml"
-    if [ -f "$manifest" ]; then
-      printf 'Building rust-guardrails (--release --locked, jobs=%d, incremental=0)...\n' "$jobs"
-      if command -v nice >/dev/null 2>&1; then
-        CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 \
-          nice -n 10 cargo build --manifest-path "$manifest" --locked --release
-      else
-        CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 \
-          cargo build --manifest-path "$manifest" --locked --release
+    free_mb=$(free_disk_mb "$core_canonical_dir")
+    if ! command -v cargo >/dev/null 2>&1; then
+      printf 'Skipping tool build: cargo not found on PATH (skill instructions still work).\n' >&2
+    elif [ "$force" -ne 1 ] && [ "$avail_mb" -gt 0 ] && [ "$avail_mb" -lt "$MIN_TOOL_AVAIL_MB" ]; then
+      printf 'Skipping tool build: %d MB free RAM < %d MB threshold (re-run with --with-tool --force to override).\n' \
+        "$avail_mb" "$MIN_TOOL_AVAIL_MB" >&2
+    elif [ "$force" -ne 1 ] && [ "${free_mb:-0}" -gt 0 ] && [ "$free_mb" -lt "$MIN_FREE_DISK_MB" ]; then
+      printf 'Skipping tool build: %d MB free disk < %d MB threshold (re-run with --with-tool --force to override).\n' \
+        "$free_mb" "$MIN_FREE_DISK_MB" >&2
+    else
+      tool_dir="$core_canonical_dir/tools/rust-guardrails"
+      manifest="$tool_dir/Cargo.toml"
+      if [ -f "$manifest" ]; then
+        printf 'Building rust-guardrails (--release --locked, jobs=%d, incremental=0)...\n' "$jobs"
+        if command -v nice >/dev/null 2>&1; then
+          CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 \
+            nice -n 10 cargo build --manifest-path "$manifest" --locked --release
+        else
+          CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 \
+            cargo build --manifest-path "$manifest" --locked --release
+        fi
+        mkdir -p "$core_canonical_dir/bin"
+        cp "$tool_dir/target/release/rust-guardrails" "$core_canonical_dir/bin/rust-guardrails"
+        chmod +x "$core_canonical_dir/bin/rust-guardrails"
+        rm -rf "$tool_dir/target"
+        printf 'Promoted binary to %s/bin/rust-guardrails and removed temporary target/ cache.\n' "$core_canonical_dir"
       fi
-      mkdir -p "$canonical_dir/bin"
-      cp "$tool_dir/target/release/rust-guardrails" "$canonical_dir/bin/rust-guardrails"
-      chmod +x "$canonical_dir/bin/rust-guardrails"
-      rm -rf "$tool_dir/target"
-      printf 'Promoted binary to %s/bin/rust-guardrails and removed temporary target/ cache.\n' "$canonical_dir"
     fi
   fi
 fi
 
-size_kb=$(du -sk "$canonical_dir" 2>/dev/null | awk '{ print $1 }' || printf '?')
-printf 'Done. Disk footprint: ~%s KB (canonical + lightweight symlinks).\n' "$size_kb"
-printf 'Run safely with: %s/scripts/run-guardrails.sh report <crate-dir> --format agent\n' "$canonical_dir"
+printf 'Done. Disk footprint: ~%s KB across selected canonical skills + lightweight symlinks.\n' "$installed_total_kb"
+if skill_in_selection "$CORE_SKILL"; then
+  printf 'Run safely with: %s/scripts/run-guardrails.sh report <crate-dir> --format agent\n' "$core_canonical_dir"
+fi
