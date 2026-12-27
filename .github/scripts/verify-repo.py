@@ -253,6 +253,7 @@ def check_markdown_links() -> tuple[int, list[str]]:
         "build",
         "fixtures",
         "superpowers",
+        ".superpowers",
         "evaluations",
         "node_modules",
     }

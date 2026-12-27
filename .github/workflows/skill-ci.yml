@@ -106,16 +106,43 @@ jobs:
         run: |
           tmp_proj=$(mktemp -d "${TMPDIR:-/tmp}/rust-rails-ci.XXXXXX")
           trap 'rm -rf "$tmp_proj"' EXIT
+          skills_out=$(./install.sh --list-skills)
+          printf '%s\n' "$skills_out" | grep -q "rust-engineering-guardrails"
+          printf '%s\n' "$skills_out" | grep -q "rust-gpui-guardrails"
+          printf '%s\n' "$skills_out" | grep -q "rust-gpui-design-system"
           ./install.sh --source . --project "$tmp_proj" --all --with-tool
+          test -f "$tmp_proj/.agents/skills/rust-engineering-guardrails/SKILL.md"
+          test -f "$tmp_proj/.agents/skills/rust-gpui-guardrails/SKILL.md"
+          test -f "$tmp_proj/.agents/skills/rust-gpui-design-system/SKILL.md"
+          test -f "$tmp_proj/.agents/skills/rust-gpui-guardrails/references/embedded-flutter-and-overlays.md"
+          test ! -d "$tmp_proj/.agents/skills/rust-engineering-guardrails/skills"
           test -x "$tmp_proj/.agents/skills/rust-engineering-guardrails/bin/rust-guardrails"
           test ! -d "$tmp_proj/.agents/skills/rust-engineering-guardrails/tools/rust-guardrails/target"
           test -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
+          test -L "$tmp_proj/.claude/skills/rust-gpui-guardrails"
+          test -L "$tmp_proj/.claude/skills/rust-gpui-design-system"
           "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/run-guardrails.sh" report tools/rust-guardrails --format json > /dev/null
           "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/clean-cache.sh" tools/rust-guardrails --dry-run
           "$tmp_proj/.agents/skills/rust-engineering-guardrails/scripts/clean-cache.sh" tools/rust-guardrails --sweep --dry-run
           ./install.sh --project "$tmp_proj" --uninstall
           test ! -e "$tmp_proj/.agents/skills/rust-engineering-guardrails"
+          test ! -e "$tmp_proj/.agents/skills/rust-gpui-guardrails"
+          test ! -e "$tmp_proj/.agents/skills/rust-gpui-design-system"
           test ! -L "$tmp_proj/.claude/skills/rust-engineering-guardrails"
+          test ! -L "$tmp_proj/.claude/skills/rust-gpui-guardrails"
+          test ! -L "$tmp_proj/.claude/skills/rust-gpui-design-system"
+          ./install.sh --source . --project "$tmp_proj" --core-only
+          test -f "$tmp_proj/.agents/skills/rust-engineering-guardrails/SKILL.md"
+          test ! -e "$tmp_proj/.agents/skills/rust-gpui-guardrails"
+          test ! -e "$tmp_proj/.agents/skills/rust-gpui-design-system"
+          ./install.sh --project "$tmp_proj" --core-only --uninstall
+          test ! -e "$tmp_proj/.agents/skills/rust-engineering-guardrails"
+          ./install.sh --source . --project "$tmp_proj" --skill rust-gpui-guardrails
+          test -f "$tmp_proj/.agents/skills/rust-gpui-guardrails/SKILL.md"
+          test ! -e "$tmp_proj/.agents/skills/rust-engineering-guardrails"
+          test ! -e "$tmp_proj/.agents/skills/rust-gpui-design-system"
+          ./install.sh --project "$tmp_proj" --skill rust-gpui-guardrails --uninstall
+          test ! -e "$tmp_proj/.agents/skills/rust-gpui-guardrails"
       - name: Check PowerShell scripts syntax with Windows PowerShell 5.1
         if: runner.os == 'Windows'
         shell: powershell
@@ -128,6 +155,10 @@ jobs:
             foreach ($e in $errors) { $failed = $true; Write-Host "${script}:$($e.Extent.StartLineNumber): $($e.Message)" }
           }
           if ($failed) { throw 'PowerShell 5.1 cannot parse a shipped script' }
+      - name: Smoke test Windows -ListSkills
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\install.ps1 -ListSkills
       - name: Create the project the Windows installer writes to
         if: runner.os == 'Windows'
         shell: pwsh
@@ -136,13 +167,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\install.ps1 -Source . -Project $env:RUNNER_TEMP\rust-rails-ci -All -WithTool
-      - name: Verify Windows binary promoted and target cleaned
+      - name: Verify Windows 3-skill suite layout, binary promotion, and target cleanup
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $canon = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails'
-          if (-not (Test-Path (Join-Path $canon 'bin\rust-guardrails.exe'))) { throw 'Missing promoted binary' }
-          if (Test-Path (Join-Path $canon 'tools\rust-guardrails\target')) { throw 'target\ cache was not removed' }
+          $skillsDir = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills'
+          $claudeDir = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.claude\skills'
+          $core = Join-Path $skillsDir 'rust-engineering-guardrails'
+          foreach ($s in @('rust-engineering-guardrails', 'rust-gpui-guardrails', 'rust-gpui-design-system')) {
+            if (-not (Test-Path (Join-Path $skillsDir "$s\SKILL.md"))) { throw "Missing canonical $s\SKILL.md" }
+            $link = Join-Path $claudeDir $s
+            if (-not (Test-Path $link)) { throw "Missing Claude link for $s" }
+            if (-not ((Get-Item -LiteralPath $link -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw "Expected junction for $s" }
+          }
+          if (-not (Test-Path (Join-Path $skillsDir 'rust-gpui-guardrails\references\embedded-flutter-and-overlays.md'))) { throw 'Missing GPUI embedded-flutter-and-overlays.md reference' }
+          if (Test-Path (Join-Path $core 'skills')) { throw 'Nested skills\ dir should not exist inside core skill' }
+          if (-not (Test-Path (Join-Path $core 'bin\rust-guardrails.exe'))) { throw 'Missing promoted binary' }
+          if (Test-Path (Join-Path $core 'tools\rust-guardrails\target')) { throw 'target\ cache was not removed' }
       - name: Smoke test Windows wrapper
         if: runner.os == 'Windows'
         shell: pwsh
@@ -167,10 +208,57 @@ jobs:
       - name: Smoke test Windows uninstall
         if: runner.os == 'Windows'
         shell: pwsh
+        run: .\install.ps1 -Project $env:RUNNER_TEMP\rust-rails-ci -Uninstall
+      - name: Verify Windows uninstall removed all 3 skills and junctions
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          .\install.ps1 -Project $env:RUNNER_TEMP\rust-rails-ci -Uninstall
-          $canon = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails'
-          if (Test-Path $canon) { throw 'Canonical dir was not removed' }
+          foreach ($s in @('rust-engineering-guardrails', 'rust-gpui-guardrails', 'rust-gpui-design-system')) {
+            if (Test-Path (Join-Path $env:RUNNER_TEMP "rust-rails-ci\.agents\skills\$s")) { throw "Canonical dir $s was not removed" }
+            if (Test-Path (Join-Path $env:RUNNER_TEMP "rust-rails-ci\.claude\skills\$s")) { throw "Claude junction $s was not removed" }
+          }
+      - name: Smoke test Windows -CoreOnly install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\install.ps1 -Source . -Project $env:RUNNER_TEMP\rust-rails-ci -CoreOnly
+      - name: Verify Windows -CoreOnly installed only core
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $skillsDir = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills'
+          if (-not (Test-Path (Join-Path $skillsDir 'rust-engineering-guardrails\SKILL.md'))) { throw 'Missing core SKILL.md' }
+          if (Test-Path (Join-Path $skillsDir 'rust-gpui-guardrails')) { throw 'rust-gpui-guardrails should not be installed under -CoreOnly' }
+          if (Test-Path (Join-Path $skillsDir 'rust-gpui-design-system')) { throw 'rust-gpui-design-system should not be installed under -CoreOnly' }
+      - name: Smoke test Windows -CoreOnly uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\install.ps1 -Project $env:RUNNER_TEMP\rust-rails-ci -CoreOnly -Uninstall
+      - name: Verify Windows -CoreOnly uninstall removed core
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path (Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-engineering-guardrails')) { throw 'Core canonical dir was not removed after -CoreOnly -Uninstall' }
+      - name: Smoke test Windows -Skill rust-gpui-guardrails install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\install.ps1 -Source . -Project $env:RUNNER_TEMP\rust-rails-ci -Skill rust-gpui-guardrails
+      - name: Verify Windows -Skill installed only rust-gpui-guardrails
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $skillsDir = Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills'
+          if (-not (Test-Path (Join-Path $skillsDir 'rust-gpui-guardrails\SKILL.md'))) { throw 'Missing rust-gpui-guardrails SKILL.md' }
+          if (Test-Path (Join-Path $skillsDir 'rust-engineering-guardrails')) { throw 'Core skill should not be installed under -Skill rust-gpui-guardrails' }
+          if (Test-Path (Join-Path $skillsDir 'rust-gpui-design-system')) { throw 'rust-gpui-design-system should not be installed under -Skill rust-gpui-guardrails' }
+      - name: Smoke test Windows -Skill rust-gpui-guardrails uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\install.ps1 -Project $env:RUNNER_TEMP\rust-rails-ci -Skill rust-gpui-guardrails -Uninstall
+      - name: Verify Windows -Skill uninstall removed rust-gpui-guardrails
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path (Join-Path $env:RUNNER_TEMP 'rust-rails-ci\.agents\skills\rust-gpui-guardrails')) { throw 'rust-gpui-guardrails was not removed after -Skill -Uninstall' }
 
   loom:
     runs-on: ubuntu-latest
