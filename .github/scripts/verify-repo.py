@@ -12,7 +12,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 REPO = Path(__file__).resolve().parents[2]
 CANONICAL_SCHEMA_LF_SHA256 = (
@@ -231,6 +231,18 @@ def headings_of(md_path: Path) -> set[str]:
     return slugs
 
 
+def _non_code_lines(md_path: Path) -> list[str]:
+    in_code = False
+    lines: list[str] = []
+    for line in md_path.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if not in_code:
+            lines.append(line)
+    return lines
+
+
 def check_markdown_links() -> tuple[int, list[str]]:
     errors: list[str] = []
     checked = 0
@@ -247,14 +259,7 @@ def check_markdown_links() -> tuple[int, list[str]]:
     for md in sorted(REPO.rglob("*.md")):
         if any(part in skip_parts for part in md.parts):
             continue
-        in_code = False
-        lines: list[str] = []
-        for line in md.read_text(encoding="utf-8").splitlines():
-            if line.strip().startswith("```"):
-                in_code = not in_code
-                continue
-            if not in_code:
-                lines.append(line)
+        lines = _non_code_lines(md)
         for m in link_re.finditer("\n".join(lines)):
             raw = m.group(1)
             if raw.startswith(("http://", "https://", "mailto:")):
@@ -279,30 +284,149 @@ def extract(pattern: str, path: Path, label: str) -> str:
 
 # The Agent Skills fields; claude.ai uploads and the Skills API reject any other key.
 SPEC_FRONTMATTER = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+SKILL_VERSION_RE = r'^  version:\s*"?([0-9]+\.[0-9]+\.[0-9]+)"?'
+
+
+def _is_quoted_scalar(val: str) -> bool:
+    return len(val) >= 2 and (
+        (val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")
+    )
+
+
+def _strip_yaml_quotes(val: str) -> str:
+    if _is_quoted_scalar(val):
+        return val[1:-1]
+    return val
+
+
+def _parse_frontmatter_raw(md_path: Path) -> tuple[dict[str, Any], set[str]]:
+    text = md_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("no YAML frontmatter at the first line")
+    end_idx: Optional[int] = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end_idx = i
+            break
+    if end_idx is None:
+        raise ValueError("missing closing YAML frontmatter delimiter '---'")
+
+    data: dict[str, Any] = {}
+    meta: dict[str, str] = {}
+    unquoted_single_line: set[str] = set()
+    in_metadata = False
+    meta_indent: Optional[int] = None
+    i = 1
+    while i < end_idx:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if in_metadata and indent > 0:
+            if meta_indent is None:
+                meta_indent = indent
+            if indent == meta_indent and not stripped.startswith("- ") and ":" in stripped:
+                k, v = stripped.split(":", 1)
+                meta[k.strip()] = _strip_yaml_quotes(v.strip())
+            i += 1
+            continue
+        in_metadata = False
+        if indent > 0 or ":" not in raw:
+            i += 1
+            continue
+        key, val = raw.split(":", 1)
+        key = key.strip()
+        val = val.strip()
+        if key == "metadata" and val == "":
+            in_metadata = True
+            meta_indent = None
+            data["metadata"] = meta
+            i += 1
+            continue
+        if val in {">-", ">", "|", "|-"}:
+            parts: list[str] = []
+            i += 1
+            while i < end_idx and (lines[i].startswith((" ", "\t")) or lines[i].strip() == ""):
+                if lines[i].strip():
+                    parts.append(lines[i].strip())
+                i += 1
+            sep = " " if val.startswith(">") else "\n"
+            data[key] = sep.join(parts)
+            continue
+        if _is_quoted_scalar(val):
+            data[key] = _strip_yaml_quotes(val)
+        else:
+            data[key] = val
+            unquoted_single_line.add(key)
+        i += 1
+    return data, unquoted_single_line
+
+
+def parse_frontmatter(md_path: Path) -> dict[str, Any]:
+    data, _ = _parse_frontmatter_raw(md_path)
+    return data
+
+
+def validate_skill_frontmatter(
+    md_path: Path, expected_name: str, rel_label: str
+) -> tuple[Optional[dict[str, Any]], list[str]]:
+    try:
+        fm, unquoted_single_line = _parse_frontmatter_raw(md_path)
+    except ValueError as exc:
+        return None, [f"{rel_label}: {exc}"]
+
+    errors = [
+        f"{rel_label}: frontmatter field {key!r} is outside the Agent Skills standard"
+        for key in sorted(set(fm) - SPEC_FRONTMATTER)
+    ]
+    if fm.get("name") != expected_name:
+        errors.append(
+            f"{rel_label}: name must match the installed folder ({expected_name!r}), got {fm.get('name')!r}"
+        )
+    description = fm.get("description")
+    if not isinstance(description, str) or not description.strip():
+        errors.append(f"{rel_label}: missing or empty description")
+    elif not 1 <= len(description) <= 1024:
+        errors.append(
+            f"{rel_label}: description has {len(description)} characters (1 to 1024)"
+        )
+    if (
+        isinstance(description, str)
+        and "description" in unquoted_single_line
+        and (": " in description or " #" in description)
+    ):
+        errors.append(
+            f"{rel_label}: description needs quotes: `: ` or ` #` changes how YAML reads it"
+        )
+    if fm.get("license") != "MIT":
+        errors.append(
+            f"{rel_label}: expected license 'MIT', got {fm.get('license')!r}"
+        )
+    meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
+    if meta.get("family") != "engineering-guardrails":
+        errors.append(
+            f"{rel_label}: metadata.family {meta.get('family')!r} != 'engineering-guardrails'"
+        )
+    return fm, errors
 
 
 def check_frontmatter(path: Path = REPO / "SKILL.md") -> list[str]:
-    m = re.match(r"---\n(.*?)\n---\n", path.read_text(encoding="utf-8"), re.DOTALL)
-    if not m:
-        return ["SKILL.md: no YAML frontmatter at the first line"]
-    fields = dict(re.findall(r"^([A-Za-z_-]+):[ \t]*(.*)$", m.group(1), re.MULTILINE))
-    errors = [
-        f"SKILL.md: frontmatter field {key!r} is outside the Agent Skills standard"
-        for key in sorted(set(fields) - SPEC_FRONTMATTER)
-    ]
-    if fields.get("name") != "rust-engineering-guardrails":
-        errors.append(f"SKILL.md: name must match the installed folder, got {fields.get('name')!r}")
-    description = fields.get("description", "")
-    if not 1 <= len(description) <= 1024:
-        errors.append(f"SKILL.md: description has {len(description)} characters (1 to 1024)")
-    if ": " in description or " #" in description:
-        errors.append("SKILL.md: description needs quotes: `: ` or ` #` changes how YAML reads it")
+    try:
+        rel_label = str(path.relative_to(REPO))
+    except ValueError:
+        rel_label = path.name
+    _, errors = validate_skill_frontmatter(
+        path, "rust-engineering-guardrails", rel_label
+    )
     return errors
 
 
 def check_versions() -> list[str]:
     errors: list[str] = []
-    skill_ver = extract(r"^  version:\s*([0-9]+\.[0-9]+\.[0-9]+)", REPO / "SKILL.md", "SKILL.md version")
+    skill_ver = extract(SKILL_VERSION_RE, REPO / "SKILL.md", "SKILL.md version")
     readme_skill = extract(r"skill-v([0-9]+\.[0-9]+\.[0-9]+)", REPO / "README.md", "README skill badge")
     readme_tool = extract(r"auditor-v([0-9]+\.[0-9]+\.[0-9]+)", REPO / "README.md", "README auditor badge")
     readme_msrv = extract(r"MSRV-([0-9]+\.[0-9]+)", REPO / "README.md", "README MSRV badge")
@@ -321,6 +445,82 @@ def check_versions() -> list[str]:
     return errors
 
 
+def check_companion_skills() -> tuple[int, list[str]]:
+    errors: list[str] = []
+    skills_dir = REPO / "skills"
+    if not skills_dir.is_dir():
+        return 0, ["missing skills/ directory"]
+
+    skill_ver = extract(SKILL_VERSION_RE, REPO / "SKILL.md", "SKILL.md version")
+    discovered: list[str] = []
+    link_re = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
+    name_re = re.compile(r"^[a-z0-9-]+$")
+
+    for entry in sorted(skills_dir.iterdir()):
+        if not entry.is_dir():
+            continue
+        skill_md = entry / "SKILL.md"
+        if not skill_md.is_file():
+            errors.append(f"skills/{entry.name}: missing SKILL.md")
+            continue
+        skill_dir_resolved = entry.resolve()
+        discovered.append(entry.name)
+        if not name_re.match(entry.name):
+            errors.append(f"skills/{entry.name}: folder name must match ^[a-z0-9-]+$")
+        rel_label = f"skills/{entry.name}/SKILL.md"
+        fm, fm_errors = validate_skill_frontmatter(skill_md, entry.name, rel_label)
+        errors.extend(fm_errors)
+        if fm is not None:
+            meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
+            if meta.get("version") != skill_ver:
+                errors.append(
+                    f"{rel_label}: metadata.version {meta.get('version')!r} != root {skill_ver!r}"
+                )
+
+        for md in sorted(entry.rglob("*.md")):
+            lines = _non_code_lines(md)
+            for m in link_re.finditer("\n".join(lines)):
+                raw = m.group(1)
+                if raw.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                path_part = raw.split("#", 1)[0]
+                target = (md.parent / path_part).resolve()
+                try:
+                    target.relative_to(skill_dir_resolved)
+                except ValueError:
+                    errors.append(
+                        f"NON-PORTABLE LINK: {md.relative_to(REPO)} -> {raw} (escapes skills/{entry.name}/)"
+                    )
+
+    if not discovered:
+        errors.append("skills/: no companion skills found")
+
+    discovered_set = set(discovered)
+    sh_text = (REPO / "install.sh").read_text(encoding="utf-8")
+    sh_match = re.search(r'^COMPANION_SKILLS="([^"]*)"', sh_text, re.MULTILINE)
+    if not sh_match:
+        errors.append("install.sh: missing COMPANION_SKILLS declaration")
+    else:
+        sh_set = set(sh_match.group(1).split())
+        if sh_set != discovered_set:
+            errors.append(
+                f"install.sh COMPANION_SKILLS mismatch: only_in_sh={sorted(sh_set - discovered_set)}, only_in_skills={sorted(discovered_set - sh_set)}"
+            )
+
+    ps_text = (REPO / "install.ps1").read_text(encoding="utf-8")
+    ps_match = re.search(r"\$CompanionSkills\s*=\s*@\(([^)]*)\)", ps_text, re.DOTALL)
+    if not ps_match:
+        errors.append("install.ps1: missing $CompanionSkills declaration")
+    else:
+        ps_set = set(re.findall(r"['\"]([^'\"]+)['\"]", ps_match.group(1)))
+        if ps_set != discovered_set:
+            errors.append(
+                f"install.ps1 $CompanionSkills mismatch: only_in_ps1={sorted(ps_set - discovered_set)}, only_in_skills={sorted(discovered_set - ps_set)}"
+            )
+
+    return len(discovered), errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -337,6 +537,8 @@ def main() -> int:
     all_errors.extend(link_errors)
     all_errors.extend(check_versions())
     all_errors.extend(check_frontmatter())
+    companion_count, companion_errors = check_companion_skills()
+    all_errors.extend(companion_errors)
 
     if all_errors:
         for e in all_errors:
@@ -345,7 +547,8 @@ def main() -> int:
 
     print(
         f"OK: schema SHA-256 verified, {len(args.validate_json)} JSON report(s) valid, "
-        f"{link_count} Markdown links verified, versions and frontmatter consistent."
+        f"{link_count} Markdown links verified, {companion_count} companion skill(s) verified, "
+        f"versions and frontmatter consistent."
     )
     return 0
 
