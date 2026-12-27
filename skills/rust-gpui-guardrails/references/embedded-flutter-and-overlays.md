@@ -2,7 +2,7 @@
 
 Load this reference when GPUI runs **embedded inside Flutter (or another foreign host process)** or renders always-on-top transparent click-through overlays using **`brunoulis/gpui_overlays`** (`paceforge/main`). APIs and snippets below were verified directly against `brunoulis/gpui_overlays` commit `6c6c734` (`PACEFORGE_PATCHES.md` patches P0–P14, `crates/gpui/src/platform/panic_boundary.rs`, `crates/gpui/src/platform/overlay.rs`, `crates/gpui/src/app.rs`, and `crates/gpui/examples/overlay.rs`). Re-verify with `GPUI-API-01` if your lockfile pins a different commit.
 
-## Panic Boundary and Permanent Poisoning (`GPUI-EMBED-01` — P0)
+## Panic Boundary and Permanent Poisoning (`GPUI-EMBED-01` — P0 · `Test` + `Review`)
 
 Host calls into GPUI (`ApplicationHandle::update` or closures queued onto macOS's GCD main queue) run **outside** GPUI's internal panic boundary. An uncaught panic there unwinds into the host or aborts Flutter across `dispatch2`'s `extern "C"` trampoline.
 
@@ -23,9 +23,13 @@ if gpui::platform_poisoned() {
 gpui::platform_panic_boundary(
     || (),
     || {
-        app_handle.update(|cx| {
+        // Use `try_update` (returns `Result<R, AppAccessError>`) rather than
+        // `update` (returns `R` and panics on shutdown or conflicting borrow).
+        if let Err(err) = app_handle.try_update(|cx| {
             // push host state, compare PartialEq, notify view
-        });
+        }) {
+            log::warn!("GPUI update skipped: {err:?}");
+        }
     },
 );
 ```
@@ -41,7 +45,7 @@ gpui::platform_panic_boundary(
   - Inside a GPUI task, the boundary catches it and **poisons GPUI permanently**.
   - On host code outside the boundary, it unwinds into the host or aborts Flutter.
   - `.fallible()` turns cancellation into `None` without panicking.
-- **Windows `Drop` runs without the panic boundary:** dropping `App` invokes user `Drop` impls on the host thread outside `platform_panic_boundary`. A panic can be caught by the host; a double panic aborts the process.
+- **Windows `Drop` runs without the panic boundary:** dropping `App` invokes user `Drop` impls on the host thread outside `platform_panic_boundary`. Only a **Rust caller** can `catch_unwind` a `Drop` panic; unwinding across an `extern "C"` FFI boundary (e.g., Flutter) aborts / is UB, and a double panic aborts the process.
 
 ## Foreign Host Process Hygiene
 
@@ -50,7 +54,7 @@ gpui::platform_panic_boundary(
 - **Windows manifest:** when disabling the `windows-manifest` feature, the **host `.exe` manifest** must declare **Common Controls v6** and DPI awareness **`PerMonitorV2`**.
 - **Focus, IME, and external state:** explicitly arbitrate which surface owns keyboard focus and IME composition. Whenever Flutter-owned state or `rust-i18n` locale changes outside GPUI's reactive graph, trigger `cx.notify()` / `cx.refresh_windows()` explicitly.
 
-## Always-On-Top Transparent Overlays (`GPUI-OVERLAY-01` — P1)
+## Always-On-Top Transparent Overlays (`GPUI-OVERLAY-01` — P1 · `Test` + `Review`)
 
 Configure overlays with `WindowKind::Overlay(OverlayOptions { taskbar, presentation })` and `WindowBackgroundAppearance::Transparent`:
 

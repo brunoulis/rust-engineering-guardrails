@@ -2,7 +2,7 @@
 
 Use this reference when writing GPUI tests, debugging flaky async/scheduler behavior, checking for leaked entities, verifying cross-target builds, or auditing/refactoring an existing GPUI codebase.
 
-## Deterministic GPUI Testing (`GPUI-TEST-01` — P1)
+## Deterministic GPUI Testing (`GPUI-TEST-01` — P1 · `Enforced` (`Cargo.toml`) + `Test`)
 
 - **Keep `test-support` strictly in `[dev-dependencies]`.** Never enable `test-support` in production `[dependencies]`.
 - **Never use `std::thread::sleep` to wait for or order work in GPUI tests.** Drive async logic deterministically through `#[gpui::test]` or `#[gpui_kit::test]` with `TestAppContext` / `VisualTestContext`:

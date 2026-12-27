@@ -47,16 +47,16 @@ Supported first-class stacks (never block or force migration between them):
 | Rule ID | Tier | Prohibition |
 | --- | --- | --- |
 | `GPUI-API-01` | `Enforced` (`cargo check`) + `Review` | Never invent GPUI, component, or fork methods, traits, or signatures by analogy with React, CSS, Flutter, or another GPUI version; verify against resolved source in `Cargo.lock`/fork (or upstream `gpui-kit` docs when using `gpui-kit`). |
-| `GPUI-DEP-01` | `Enforced` (`cargo tree -d`, `cargo deny`) + `Review` | Never introduce accidental duplicate or mismatched `gpui` versions, never unintentionally unify `gpui-pre` over `gpui-fast`, and never copy GPL-3.0 `zed/ui` or `zed/theme` source into permissive or proprietary crates without explicit approval. |
+| `GPUI-DEP-01` | `Enforced` (`cargo deny` when configured) + `Review` | Never introduce accidental duplicate or mismatched `gpui` versions (`cargo tree -d` inspects, not an exit-code gate), never unintentionally unify `gpui-pre` over `gpui-fast`, and never copy GPL-3.0 `zed/ui` or `zed/theme` source into permissive or proprietary crates without explicit approval. |
 | `GPUI-STATE-01` | `Test` + `Review` | Never re-enter `entity.update()` or read the same `Entity<T>` inside its own update closure, and never reuse an outer borrowed `cx`; operate on `this` / `&mut self`, use the shadowed inner `cx`, and defer tree or focus mutations with `cx.defer` / `cx.defer_in`. |
 | `GPUI-STATE-02` | `Review` + `Test` | Never break `render()` purity: no `entity.update()`, `cx.notify()`, `cx.subscribe()`, `cx.observe()`, `cx.spawn()`, `focus()`, disk/network I/O, RPC, or full Markdown parsing in `render()`, and no unrelated state mutation in `prepaint()`. |
-| `GPUI-ERR-01` | `Enforced` (Clippy) + `Test` | Never use `.unwrap()`, `.expect()`, or unchecked `cx.global::<T>()` / `remove_global::<T>()` on UI, I/O, network, subprocess, `path.build()` tessellation, atlas/texture lookup, or `WeakEntity` / `AsyncWindowContext` update paths; use `cx.try_global::<T>()` and handle `Result` / `Option`. |
+| `GPUI-ERR-01` | `Enforced` (opt-in Clippy `unwrap_used`/`expect_used`) + `Review` + `Test` | Never use `.unwrap()`, `.expect()`, or unchecked `cx.global::<T>()` / `remove_global::<T>()` on UI, I/O, network, subprocess, `path.build()` tessellation, atlas/texture lookup, or `WeakEntity` / `AsyncWindowContext` update paths; use `cx.try_global::<T>()` and handle `Result` / `Option`. Default `cargo clippy --all-targets -- -D warnings` omits restriction lints and never flags unchecked `global`/`remove_global`. |
 | `GPUI-LIFE-01` | `Test` + `Review` | Never drop `Subscription` or `Task<T>` in a local binding; store them on the owning `Entity` (`_subscriptions`, `Option<Task<()>>`) or deliberately call `.detach()` / `.detach_and_log_err(cx)` only when work must outlive the view. |
 | `GPUI-EMBED-01` | `Test` + `Review` | In embedded hosts (e.g., Flutter + `gpui_overlays`), never call GPUI outside `platform_panic_boundary` or the foreground executor, never keep calling GPUI after `platform_poisoned()`, never call GPUI inside `set_platform_panic_hook`, never drop `ApplicationHandle` with open GPUI windows, never await a plain `Task` that may outlive `App` (use `.fallible()`), never set `panic = "abort"` while relying on panic boundaries, and never call `set_app_identity` in a foreign host process. |
 
 ## Verification Tiers
 
-- **`Enforced`:** checked automatically by `cargo check`, Clippy, `cargo tree -d`, or `cargo deny`.
+- **`Enforced`:** checked automatically by `cargo check`, configured Clippy lints (default or opt-in restriction lints), or `cargo deny` when configured (`cargo tree -d` is an inspection command, not an exit-code gate).
 - **`Test`:** proven only with targeted `#[gpui::test]` / `#[gpui_kit::test]` or integration tests exercising the failure path.
 - **`Review`:** requires reading source and runtime behavior; static checks alone cannot prove compliance.
 

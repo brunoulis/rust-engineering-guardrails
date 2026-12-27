@@ -14,14 +14,14 @@ Inspect `Cargo.toml`, `Cargo.lock`, and workspace `[patch]` tables before writin
 | `gpui-fast` backend | `default-features = false` + explicit feature layers | Guard against any transitive dependency unifying `gpui-pre` back in. Untracked external state needs explicit `cx.notify()` / `cx.refresh_windows()` (see `async-and-performance.md`). |
 | Git/path/`[patch]` fork | `git =`, `path =`, or `[patch.*]` (e.g., `brunoulis/gpui_overlays`, `paceforge/main`) | First-class supported configuration. Require a brief comment next to the manifest/patch entry stating **rationale** and **upstream tracking/commit**. |
 
-## Dependency and License Hygiene (`GPUI-DEP-01` — P0)
+## Dependency and License Hygiene (`GPUI-DEP-01` — P0 · `Enforced` (`cargo deny` when configured) + `Review`)
 
 - **Never allow accidental duplicate `gpui` versions** in `Cargo.lock`. Run `cargo tree -d` after adding or updating any UI crate; resolve mismatches via aligned versions or explicit `[patch]`.
 - **Never unintentionally unify `gpui-pre` over `gpui-fast`** when the project selects `gpui-fast` with `default-features = false`. Inspect `cargo tree -e features` if feature drift is suspected.
 - **Never copy GPL-3.0 `zed/ui` or `zed/theme` source** into permissive (MIT/Apache-2.0) or proprietary crates without explicit legal/user approval. Re-implement patterns cleanly against public APIs.
 - **Never carry undocumented forks** or local `[patch]` overrides without a rationale comment and upstream sync reference.
 
-## Layering, Init Order, and `Root` (`GPUI-ARCH-01` — P1)
+## Layering, Init Order, and `Root` (`GPUI-ARCH-01` — P1 · `Review`)
 
 ### Downward Layer Dependencies
 - **Never import `gpui-component` theme, colors, or styled widgets inside `gpui-base`** (or any headless primitive layer). Dependencies flow strictly downward: app/features → component chrome → headless base → `gpui` core.
@@ -56,7 +56,7 @@ Choose the lightest primitive that owns the needed lifetime:
 | Direct procedural 2D drawing (charts, gauges, telemetry traces, custom borders) | `canvas()` (with shared geometry across measure/hit-test/paint) | Hundreds of nested `div()` nodes for continuous curves or dense grids |
 | Custom Taffy layout node, low-level prepaint/paint control, custom hitboxes | Manual `Element` (`request_layout` / `prepaint` / `paint`) | Abusing `canvas()` for flow layout or mutating unrelated entities in `prepaint()` |
 
-## Element Identity and Keyed State (`GPUI-ID-01` — P1)
+## Element Identity and Keyed State (`GPUI-ID-01` — P1 · `Test` + `Review`)
 
 - **Never derive `ElementId` from mutable list indices, translated labels, or UUIDs generated inside `render()`.** Use stable domain IDs (or composite `(stable_owner_id, item_id)` tuples) so scroll positions, hover/click state, and animations stay attached to the right item across reorders, filtering, and locale changes.
 - **Never store domain data in `window.use_keyed_state` inside virtualized lists.** `use_keyed_state` is strictly for ephemeral viewport/UI state (e.g., transient hover/expansion state tied to a stable element ID). Domain records live in the owning model/`Entity` so scrolled-out rows do not lose or leak state.

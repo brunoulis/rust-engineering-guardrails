@@ -2,19 +2,19 @@
 
 Use this reference when diagnosing clipping, overflow, broken scrolling, blurry/mismeasured text, keyboard/focus bugs, modal traps, localization issues, or platform differences across macOS, Windows, and Linux.
 
-## Taffy Flexbox/Grid and GPUI Painting Traps (`GPUI-LAYOUT-01` — P2)
+## Taffy Flexbox/Grid and GPUI Painting Traps (`GPUI-LAYOUT-01` — P2 · `Review`)
 
 GPUI lays out elements via Taffy, which differs from browser CSS defaults in several ways that silently clip or overflow UI:
 
-| Trap | Failure Symptom | Required Guardrail |
+| Trap | Failure Symptom | Normative Prohibition |
 | --- | --- | --- |
-| Flex shrink minimum | Truncated labels or scroll containers push past parent edge | Add `.min_w_0()` on horizontal flex children and `.min_h_0()` on vertical flex/scroll containers that must shrink below intrinsic size. |
-| Shrinking adornments | Icons, badges, avatars, or status dots squish beside long text | Add `.flex_shrink_0()` to fixed-size icons, badges, and leading/trailing controls beside variable-width text. |
-| Unbounded scroll ancestor | Scroll area grows forever instead of scrolling, or header scrolls away | Constrain the ancestor height/width (`.flex_1().min_h_0()` inside a bounded parent); place headers/footers as **siblings** outside the scroll container, not inside it. |
-| Rounded parent clipping | Child backgrounds/images bleed squarely past rounded corners | **Rounded parents do not clip children automatically.** Set explicit clipping (`.overflow_hidden()`) or apply matching inner corner radii on children. |
-| Outward focus ring clipping | Keyboard focus ring is sliced off on one or more sides | `overflow_hidden()` clips outward focus rings/shadows. Reserve clearance padding inside the clip container or draw an inward focus ring. |
-| `canvas()` clipping | Custom vector/chart strokes paint over sibling panels | **`canvas()` bounds do not auto-clip painted primitives.** Apply an explicit content mask/clip region when painting outside guarantees are absent. |
-| Fractional subpixel borders | `paint_quad` rounds edges to integer pixels (stair-stepping vs Direct2D) | On `gpui_overlays`, use `window.paint_antialiased_rect` / `window.paint_antialiased_outline` (see `embedded-flutter-and-overlays.md`). |
+| Flex shrink minimum | Truncated labels or scroll containers push past parent edge | Never omit `.min_w_0()` on horizontal flex children or `.min_h_0()` on vertical flex/scroll containers that must shrink below intrinsic size. |
+| Shrinking adornments | Icons, badges, avatars, or status dots squish beside long text | Never omit `.flex_shrink_0()` on fixed-size icons, badges, and leading/trailing controls beside variable-width text. |
+| Unbounded scroll ancestor | Scroll area grows forever instead of scrolling, or header scrolls away | Never leave a scroll container without a bounded ancestor (`.flex_1().min_h_0()`), and never place fixed headers/footers inside the scroll container instead of as siblings. |
+| Rounded parent clipping | Child backgrounds/images bleed squarely past rounded corners | Never rely on rounded parents to clip children automatically; apply explicit `.overflow_hidden()` or matching inner corner radii. |
+| Outward focus ring clipping | Keyboard focus ring is sliced off on one or more sides | Never let `.overflow_hidden()` slice outward focus rings/shadows; reserve clearance padding inside the clip container or draw an inward focus ring. |
+| `canvas()` clipping | Custom vector/chart strokes paint over sibling panels | Never rely on `canvas()` bounds to auto-clip painted primitives; apply an explicit content mask/clip region whenever drawing can exceed bounds. |
+| Fractional subpixel borders | `paint_quad` rounds edges to integer pixels (stair-stepping vs Direct2D) | Never use integer-snapped `paint_quad` for fractional subpixel edges on `gpui_overlays`; use `window.paint_antialiased_rect` / `window.paint_antialiased_outline` (see `embedded-flutter-and-overlays.md`). |
 
 ## `TextSystem` and `ImageCache`
 
@@ -22,7 +22,7 @@ GPUI lays out elements via Taffy, which differs from browser CSS defaults in sev
 - Measure text with `TextSystem` using the **actual font, weight, features, and scale factor**. Reuse the exact same shaped/measured metrics across layout measurement, caret placement, hit-testing, and painting.
 - **Images:** decode/retain raster assets through an LRU `ImageCache` (backed by `RenderImage`) rather than re-decoding on every frame or caching images in an unbounded `HashMap`. Check `ImageCache` eviction behavior and handle missing/failed loads without panicking (`GPUI-ERR-01`).
 
-## Focus, Keyboard, and Actions (`GPUI-FOCUS-01` — P1)
+## Focus, Keyboard, and Actions (`GPUI-FOCUS-01` — P1 · `Test` + `Review`)
 
 - **Never create a `FocusHandle` inside `render()`.** Allocate `FocusHandle` once in the `Entity` constructor/state (`cx.focus_handle()`). Creating it per frame drops focus on every redraw.
 - **Keyboard reachability:** add `.tab_stop(true)` on every focusable custom control so `Tab` / `Shift+Tab` reaches it.
@@ -48,7 +48,7 @@ Use the component library's `WindowExt` overlay helpers when available, or compo
 - Keep visual state and AccessKit state synchronized (expanded/collapsed, checked/toggled, disabled, selected, live value).
 - Automated tree assertions verify wiring only; **never claim WCAG or screen-reader compliance without testing with native assistive tech** (VoiceOver on macOS, Narrator/NVDA on Windows, Orca on Linux).
 
-## Internationalization, Fonts, and RTL (`GPUI-I18N-01` — P2)
+## Internationalization, Fonts, and RTL (`GPUI-I18N-01` — P2 · `Test` + `Review`)
 
 - **Deep-merge custom keys:** when using `rust-i18n`, register custom app keys in a namespace **outside** `gpui_component`, and invoke `rust_i18n::extend!` **before** `gpui_kit::init(cx)`.
 - **Explicit refresh:** **never call `set_locale` without notifying/refreshing windows** (`cx.notify()` / `cx.refresh_windows()`), especially when `gpui-fast` or cached text layouts are active.
