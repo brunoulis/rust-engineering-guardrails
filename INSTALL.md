@@ -1,10 +1,10 @@
 # Install Rust Engineering Guardrails
 
-Install only the language skill needed by the project. This repository distributes a portable, lightweight skill folder (~500 KB before compiling the optional binary) with supporting resources; native plugin manifests and persistent mode switches are not supplied, and the one lifecycle hook ([Claude Code Stop hook](#optional-claude-code-stop-hook)) is opt-in.
+Install the full 3-skill suite or only the skills needed by the project. By default, the installer installs `rust-engineering-guardrails` together with the two self-contained GPUI companion skills (`rust-gpui-guardrails` and `rust-gpui-design-system`); pass `--core-only` or `--skill` to install a subset. This repository distributes portable, lightweight skill folders (~500 KB for the core skill before compiling the optional binary) with supporting resources; native plugin manifests and persistent mode switches are not supplied, and the one lifecycle hook ([Claude Code Stop hook](#optional-claude-code-stop-hook)) is opt-in.
 
 ## Quick start: one-command universal install
 
-No Node.js, npm, or full git history clone is required. The installer downloads only the runtime payload (excluding `.git/`, `.github/`, `docs/`, `examples/`, `tools/rust-guardrails/target/` and `tests/`), stores **one canonical copy** under `.agents/skills/rust-engineering-guardrails/`, and creates lightweight symlinks (POSIX) or NTFS Directory Junctions (Windows, no administrator rights needed) for every detected harness.
+No Node.js, npm, or full git history clone is required. The installer downloads only the runtime payload (excluding `.git/`, `.github/`, `docs/`, `examples/`, `tools/rust-guardrails/target/` and `tests/`), stores **one canonical copy per selected skill** under `.agents/skills/<skill-name>/`, and creates lightweight symlinks (POSIX) or NTFS Directory Junctions (Windows, no administrator rights needed) for every detected harness.
 
 ### macOS / Linux / WSL
 
@@ -17,6 +17,13 @@ With flags (note `-s --`):
 ```sh
 # Install into the current project for specific harnesses
 curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --project . --agent claude-code,cursor
+
+# Install only the core Rust skill (skip GPUI companion skills)
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --core-only
+
+# Install specific skills from the suite, or list available suite skills
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --skill rust-gpui-guardrails,rust-gpui-design-system
+curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --list-skills
 
 # Preview detected harnesses and RAM profile without writing
 curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.sh | sh -s -- --dry-run
@@ -35,9 +42,13 @@ With environment overrides (when piping to `iex`):
 
 ```powershell
 $env:RUST_RAILS_SCOPE="project"; $env:RUST_RAILS_AGENTS="claude-code,cursor"; irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
+
+# Core skill only, or selected suite skills via environment overrides
+$env:RUST_RAILS_CORE_ONLY="1"; irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
+$env:RUST_RAILS_SKILLS="rust-gpui-guardrails,rust-gpui-design-system"; irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
 ```
 
-Or run the script directly with parameters (`-Project . -Agent claude-code,cursor`, `-All`, `-Copy`, `-WithTool`, `-CleanCache`, `-Jobs 1`, `-DryRun`, `-ListAgents`, `-Uninstall`, `-Force`).
+Or run the script directly with parameters (`-Project . -Agent claude-code,cursor`, `-All`, `-CoreOnly`, `-Skill rust-gpui-guardrails,rust-gpui-design-system`, `-ListSkills`, `-Copy`, `-WithTool`, `-CleanCache`, `-Jobs 1`, `-DryRun`, `-ListAgents`, `-Uninstall`, `-Force`).
 
 > **Note:** For reproducible installs, pin a reviewed tag or commit with `--ref <tag-or-sha>` (or `$env:RUST_RAILS_REF`). Local improvements are not available remotely until pushed.
 
@@ -56,7 +67,7 @@ Or run the script directly with parameters (`-Project . -Agent claude-code,curso
 | Roo Code | `roo` (`roo-code`) | `~/.roo/skills/rust-engineering-guardrails/` | `.roo/skills/rust-engineering-guardrails/` |
 | Cline | `cline` | `~/.cline/skills/rust-engineering-guardrails/` | `.cline/skills/rust-engineering-guardrails/` |
 
-Project paths are relative to the **consuming project**, not this source repository. The installer records `.install-manifest` inside the canonical directory and refuses to overwrite an unmanaged existing directory unless `--force` (`-Force`) is passed.
+Project paths are relative to the **consuming project**, not this source repository. Companion skills (`rust-gpui-guardrails`, `rust-gpui-design-system`) install into sibling `<skill-name>/` directories under the same harness skill root. The installer records `.install-manifest` inside each canonical directory and refuses to overwrite an unmanaged existing directory unless `--force` (`-Force`) is passed.
 
 ### Installer options
 
@@ -66,6 +77,9 @@ Project paths are relative to the **consuming project**, not this source reposit
 | `--project [dir]` / `-Project <dir>` | Install into a project directory |
 | `--agent <csv>` / `-Agent <csv>` | Target specific harnesses (repeatable) |
 | `--all` / `-All` | Link/junction all supported harnesses |
+| `--core-only` / `-CoreOnly` | Install or uninstall only `rust-engineering-guardrails` |
+| `--skill <csv>` / `-Skill <csv>` | Target specific suite skills (repeatable; conflicts with `--core-only` / `-CoreOnly`) |
+| `--list-skills` / `-ListSkills` | Show core and companion skills in this suite |
 | `--copy` / `-Copy` | Copy files into each harness instead of symlinking/junctioning |
 | `--with-tool` / `-WithTool` | Build `tools/rust-guardrails` (`--release --locked`) if Cargo exists, free RAM >= 1024 MB and free disk >= 1024 MB; promotes binary to `bin/` and deletes `target/` |
 | `--clean-cache` / `-CleanCache` | Delete any leftover `tools/rust-guardrails/target/` cache inside the canonical install |

@@ -1,6 +1,6 @@
 # Native windows and content fit
 
-Use for Rust-rendered windows, HUDs, overlays and embedded native UI when content, options or fonts can exceed the available surface. These are design and verification guardrails, not a new AST detector: syntax alone cannot establish a visual collision.
+Use for Rust-rendered windows, HUDs, overlays and embedded native UI when content, options or fonts can exceed the available surface. These are design and verification guardrails, not a new AST detector: syntax alone cannot establish a visual collision. When the native UI uses GPUI, GPUI Kit, `gpui-component`, or embedded overlay forks such as `gpui_overlays`, also load the companion skills `rust-gpui-guardrails` and `rust-gpui-design-system` (when installed).
 
 ## Establish the actual layout contract
 

@@ -19,6 +19,7 @@ Ownership below means **component responsibility**, not an invented person or te
 | Change | Responsible source | Follow-on consumers and verification |
 | --- | --- | --- |
 | Activation, engineering workflow, compatibility | `SKILL.md`; `modes/` | `README.md`, `INSTALL.md`, relevant reference; scenario/link review |
+| Companion skills | `skills/*/` | `install.sh`, `install.ps1`, `.github/scripts/verify-repo.py`, `SKILL.md`, `README.md`, `INSTALL.md` |
 | Domain emphasis | `profiles/README.md`; `policies/` | Tool profile model and scan adjustments if executable behavior changes; default/core tests |
 | Ownership, async, refactoring or performance guidance | `references/` | Relevant `modes/` and `templates/`; exercise a concrete usage scenario |
 | New detector or false positive | `tools/rust-guardrails/src/scan/`; `src/rules.rs` within that tool | Registry/playbook, model and source scope; unit regressions plus `tests/ast_precision.rs` or `tests/cli.rs` |
@@ -52,7 +53,7 @@ Paths described as tool `src/` or `tests/` are relative to
   Rust 1.96.0. Check resolved versions/features/target before crate API changes.
   Neither this MSRV nor the example dependencies set consumer requirements.
 - Skill version in `SKILL.md`/`README.md` and auditor package version in Cargo
-  are separate (currently 1.6.0 and 1.5.0). Update each only for its own change;
+  are separate (currently 1.7.0 and 1.5.0). Update each only for its own change;
   a documentation correction does not justify an unrelated version/dependency bump.
 - Preserve native rule IDs, confidence/severity meaning, path/line attribution,
   source selection, CLI defaults, config precedence, exception expiry, baseline

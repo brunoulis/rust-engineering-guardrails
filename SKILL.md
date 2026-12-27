@@ -1,8 +1,10 @@
 ---
 name: rust-engineering-guardrails
 description: Use when writing, reviewing, auditing, refactoring, porting or debugging Rust, including crates and Cargo workspaces, borrow-checker errors, API and type design, async and concurrency, unsafe/FFI, Clippy findings and Rust performance claims.
+license: MIT
 metadata:
-  version: 1.6.0
+  version: 1.7.0
+  family: engineering-guardrails
   hermes:
     tags:
       - rust
@@ -52,3 +54,10 @@ Load only what the task needs. Mode: [audit](modes/audit.md), [implement](modes/
 - [anti-patterns](references/anti-patterns.md), [source-cases](references/source-cases.md): bad/good examples and retained code
 - [agent-workflow](references/agent-workflow.md), [subagents](references/subagents.md): planning, subagent roles/isolation, harness tools, review, handoff
 - Policies: [security](policies/security-supply-chain.md), [continuous-refactoring](policies/continuous-refactoring.md), [project-profile](policies/project-profile.md), [source-scope](policies/source-scope.md), [evidence-assessment](policies/evidence-assessment.md). Origins: [sources](references/sources.md).
+
+## Companion skills
+
+When installed alongside this core skill, load the matching sibling companion skill for native GPUI desktop UIs:
+
+- `rust-gpui-guardrails`: GPUI, GPUI Kit, `gpui-component`, `gpui-fast`, and embedded overlay forks (such as `gpui_overlays` on Flutter hosts) — entity state, async executors, virtualization, focus/a11y, Taffy layout, panic boundaries, transparent overlays, and deterministic tests.
+- `rust-gpui-design-system`: desktop theme tokens, `rem` scale, control semantics, spatial rhythm, and desktop chrome vs `WindowKind::Overlay` HUD canvas boundaries.

@@ -5,7 +5,7 @@
 *Correctness by construction. Guardrails prevent engineering mistakes; they do not impose architecture.*
 
 [![CI](https://github.com/brunoulis/rust-engineering-guardrails/actions/workflows/skill-ci.yml/badge.svg)](https://github.com/brunoulis/rust-engineering-guardrails/actions/workflows/skill-ci.yml)
-![Skill v1.6.0](https://img.shields.io/badge/skill-v1.6.0-orange?style=flat-square)
+![Skill v1.7.0](https://img.shields.io/badge/skill-v1.7.0-orange?style=flat-square)
 ![Auditor v1.5.0](https://img.shields.io/badge/auditor-v1.5.0-blue?style=flat-square)
 ![Auditor MSRV 1.96](https://img.shields.io/badge/MSRV-1.96-informational?style=flat-square)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
@@ -16,7 +16,7 @@
 
 ---
 
-Portable AI agent skill paired with **`rust-guardrails`**, a read-only Rust auditor. One command produces an evidence-based report covering **architecture, ownership, concurrency, safety, quality, and potential performance**—along with a **prioritized, verifiable refactoring plan**. The tool proposes changes; it never edits audited source code or `Cargo.lock`.
+Portable 3-skill AI agent suite (**`rust-engineering-guardrails`**, **`rust-gpui-guardrails`**, and **`rust-gpui-design-system`**) paired with **`rust-guardrails`**, a read-only Rust auditor. One command produces an evidence-based report covering **architecture, ownership, concurrency, safety, quality, and potential performance**—along with a **prioritized, verifiable refactoring plan**. The tool proposes changes; it never edits audited source code or `Cargo.lock`.
 
 - **Built for AI coding harnesses** — works with Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, Windsurf, GitHub Copilot, Hermes Agent, Roo Code, and Cline.
 - **Lean, progressive context** — [`SKILL.md`](SKILL.md) loads only the task mode, domain profile, and reference the current task actually needs.
@@ -38,7 +38,7 @@ flowchart LR
 
 ### One-command universal install
 
-No Node.js, npm, or full git clone is required. The installer stores one canonical copy and creates symlinks (POSIX) or NTFS junctions (Windows) for every detected AI harness.
+No Node.js, npm, or full git clone is required. The installer installs the 3-skill suite (`rust-engineering-guardrails`, `rust-gpui-guardrails`, and `rust-gpui-design-system`), stores one canonical copy per skill, and creates symlinks (POSIX) or NTFS junctions (Windows) for every detected AI harness.
 
 **macOS / Linux / WSL:**
 
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrai
 irm https://raw.githubusercontent.com/brunoulis/rust-engineering-guardrails/main/install.ps1 | iex
 ```
 
-Common flags: `--project .` (or `$env:RUST_RAILS_SCOPE="project"`) for a project-local install, `--agent <list>` to select harnesses, `--with-tool` to build the auditor binary into `bin/` and auto-delete its `target/` cache, `--dry-run` to preview, and `--uninstall` to remove only managed files. See [INSTALL.md](INSTALL.md) for all flags, memory profiles, supported harnesses, `npx skills`, and manual installation.
+Common flags: `--project .` (or `$env:RUST_RAILS_SCOPE="project"`) for a project-local install, `--agent <list>` to select harnesses, `--core-only` to install only `rust-engineering-guardrails`, `--skill <list>` to select suite skills, `--list-skills` to list the suite, `--with-tool` to build the auditor binary into `bin/` and auto-delete its `target/` cache, `--dry-run` to preview, and `--uninstall` to remove only managed files. See [INSTALL.md](INSTALL.md) for all flags, memory profiles, supported harnesses, `npx skills`, and manual installation.
 
 ### First run
 
@@ -309,6 +309,7 @@ Read [`SKILL.md`](SKILL.md) first, then load only the reference you need (for ex
 | Path | Purpose |
 | --- | --- |
 | [`SKILL.md`](SKILL.md) | Consumer entry point, rules, cross-tool summary, and reference index |
+| [`skills/`](skills/) | Self-contained companion skills: [`rust-gpui-guardrails`](skills/rust-gpui-guardrails/SKILL.md) and [`rust-gpui-design-system`](skills/rust-gpui-design-system/SKILL.md) |
 | [`engineering-guide.md`](engineering-guide.md) | Full engineering philosophy, non-negotiable behavior, and severity policy |
 | [`modes/`](modes/) | `audit`, `implement`, `refactor`, and `deep-refactor` procedures |
 | [`profiles/`](profiles/README.md) | Domain emphasis for `service`, `engine`, `library`, `ffi`, and `prototype` |
