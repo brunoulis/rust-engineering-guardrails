@@ -30,6 +30,7 @@ mod scan;
 mod scope;
 mod security;
 mod stop_hook;
+mod trace;
 mod verification;
 mod watch;
 
@@ -95,6 +96,7 @@ fn run() -> Result<i32, String> {
         }
         Cmd::BenchCompare => return bench_compare(&o),
         Cmd::Report => return full_report(&o),
+        Cmd::Trace => return trace::run_cli(&o),
         Cmd::Watch => return watch::run(&o, &scan_config(&o)?),
         Cmd::Gate => {
             // Violation checks cover production code only; test code is counted separately.

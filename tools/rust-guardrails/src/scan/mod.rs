@@ -60,10 +60,47 @@ pub struct TypeStat {
     pub impl_blocks: usize,
 }
 
+/// Trait declaration collected by the AST engine for crate-wide single-impl analysis.
+#[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub name: String,
+    pub file: String,
+    pub line: usize,
+    pub internal: bool,
+    pub has_methods: bool,
+    pub has_supertraits: bool,
+}
+
+/// Concrete trait implementation collected by the AST engine.
+#[derive(Debug, Clone)]
+pub struct TraitImplRef {
+    pub trait_name: String,
+    pub target_name: String,
+    pub blanket: bool,
+}
+
+/// Candidate inherent delegating impl block collected for crate-wide verification.
+#[derive(Debug, Clone)]
+pub struct DelegatingImpl {
+    pub type_name: String,
+    pub field_name: String,
+    pub method_count: usize,
+    pub file: String,
+    pub line: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct FileScan {
     pub findings: Vec<Finding>,
     pub types: Vec<(String, TypeStat)>,
+    pub traits: Vec<TraitDecl>,
+    pub trait_impls: Vec<TraitImplRef>,
+    /// Single-field tuple structs and `#[repr(transparent)]` newtypes (never delegating wrappers).
+    pub protected_wrappers: Vec<String>,
+    /// Structs that implement any trait (Drop, Deref, AsRef, ports, etc.).
+    pub trait_impl_targets: Vec<String>,
+    /// Candidate inherent impls whose receiver methods all forward 1:1 to one field.
+    pub delegating_impls: Vec<DelegatingImpl>,
     /// The file carries `#![cfg(test)]`.
     pub test_only: bool,
     /// Out-of-line module source candidates, resolved relative to the scan root.
@@ -576,6 +613,13 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
         test_files_skipped += before - scanned_files.len();
     }
     let mut types: BTreeMap<String, TypeStat> = BTreeMap::new();
+    let mut traits: Vec<TraitDecl> = Vec::new();
+    let mut trait_decl_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut trait_impls: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut blanket_traits: BTreeSet<String> = BTreeSet::new();
+    let mut protected_wrappers: BTreeSet<String> = BTreeSet::new();
+    let mut trait_impl_targets: BTreeSet<String> = BTreeSet::new();
+    let mut delegating_impls: Vec<DelegatingImpl> = Vec::new();
     let mut gate_hits = Vec::new();
     let (mut scanned, mut lines) = (0usize, 0usize);
     for s in scanned_files {
@@ -599,6 +643,55 @@ pub fn run(c: &ScanConfig) -> Result<ScanResult, String> {
             e.fields = e.fields.max(t.fields);
             e.inherent_methods += t.inherent_methods;
             e.impl_blocks += t.impl_blocks;
+        }
+        for tr in s.scan.traits {
+            *trait_decl_counts.entry(tr.name.clone()).or_insert(0) += 1;
+            traits.push(tr);
+        }
+        for ti in s.scan.trait_impls {
+            if ti.blanket {
+                blanket_traits.insert(ti.trait_name.clone());
+            }
+            trait_impls.entry(ti.trait_name).or_default().push(ti.target_name);
+        }
+        protected_wrappers.extend(s.scan.protected_wrappers);
+        trait_impl_targets.extend(s.scan.trait_impl_targets);
+        delegating_impls.extend(s.scan.delegating_impls);
+    }
+    // Crate-wide single-impl and wrapper checks require the full source set; skip under `--changed`.
+    if changed.is_none() {
+        for tr in traits {
+            if !tr.internal || !tr.has_methods || tr.has_supertraits || blanket_traits.contains(&tr.name) || trait_decl_counts.get(&tr.name).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            if let Some(impls) = trait_impls.get(&tr.name) {
+                if impls.len() == 1 {
+                    let hot = glob::any(&c.hot, &tr.file);
+                    let mut f = rules::finding("single_impl_trait", Confidence::Syntactic)
+                        .at(&tr.file, tr.line)
+                        .hot(hot)
+                        .evidence(format!("internal trait `{}` has one concrete impl (`{}`) in scope", tr.name, impls[0]));
+                    f.message = format!("{} — `{}` (only impl: `{}`)", f.message, tr.name, impls[0]);
+                    findings.push(f);
+                }
+            }
+        }
+        for d in delegating_impls {
+            if protected_wrappers.contains(&d.type_name) || trait_impl_targets.contains(&d.type_name) {
+                continue;
+            }
+            if let Some(stat) = types.get(&d.type_name) {
+                if stat.fields > 1 || stat.inherent_methods > d.method_count {
+                    continue;
+                }
+            }
+            let hot = glob::any(&c.hot, &d.file);
+            let mut f = rules::finding("delegating_wrapper", Confidence::Syntactic)
+                .at(&d.file, d.line)
+                .hot(hot)
+                .evidence(format!("`{}` forwards {} inherent methods 1:1 to `self.{}`", d.type_name, d.method_count, d.field_name));
+            f.message = format!("{} — `{}` -> `self.{}` ({} methods)", f.message, d.type_name, d.field_name, d.method_count);
+            findings.push(f);
         }
     }
     for (name, t) in types {

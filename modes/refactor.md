@@ -2,7 +2,7 @@
 
 Improve an identified engineering problem while preserving observable behavior. Follow [refactoring](../references/refactoring.md), using characterization tests first for risky untested code.
 
-Compare keeping the code, a minimal correction and a structural correction. State which defect or maintenance obstacle justifies the chosen change. Preserve errors, ordering, serialization, public APIs and cancellation behavior. Keep mechanical moves separate from semantic or performance changes.
+Compare keeping the code, a minimal correction and a structural correction. State which defect or maintenance obstacle justifies the chosen change. Prefer simplifying, flattening, and collapsing unnecessary multi-hop `handler → service → trait repo → mapper` chains, single-implementation internal traits, and pass-through wrappers into direct concrete Rust ([Progressive Structure Ladder](../references/architecture.md#progressive-structure-ladder), [Abstraction Budget Gate](../references/implementation-quality.md#abstraction-budget-gate)) while preserving public APIs, zero-cost invariant newtypes, `Result<T, E>`, RAII guards, and safe `unsafe`/FFI boundaries. Preserve errors, ordering, serialization, public APIs and cancellation behavior. Keep mechanical moves separate from semantic or performance changes.
 
 Use [continuous refactoring](../policies/continuous-refactoring.md) to inspect added debt and changed contracts. A lower finding count is not a quality objective. Completion requires evidence that the specific problem improved and relevant behavior remains compatible; legitimate clones, locks and modules can remain unchanged.
 

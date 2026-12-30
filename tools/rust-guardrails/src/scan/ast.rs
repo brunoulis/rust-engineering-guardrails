@@ -19,7 +19,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, GenericArgument, PathArguments, Token, Type};
 
-use super::{FileScan, GateHit, ModuleRef, TestCounts, TestTerms, TypeStat};
+use super::{DelegatingImpl, FileScan, GateHit, ModuleRef, TestCounts, TestTerms, TraitDecl, TraitImplRef, TypeStat};
 use crate::model::{excerpt, Confidence, Finding};
 use crate::rules;
 
@@ -58,8 +58,18 @@ pub fn scan_with_tests(rel: &str, content: &str, max_fn_lines: usize, include_te
         stmt_line: 0,
         fn_name: None,
         result_fn: false,
+        error_ladder_lines: Vec::new(),
     };
     v.visit_file(&file);
+    if v.error_ladder_lines.len() >= 2 {
+        let first = v.error_ladder_lines[0];
+        let joined = v.error_ladder_lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        let mut f = rules::finding("repeated_error_match", Confidence::Syntactic)
+            .at(rel, first)
+            .evidence(format!("{} functions repeat multi-arm error match ladders (lines {joined})", v.error_ladder_lines.len()));
+        f.message = format!("{} ({} functions, lines {joined})", f.message, v.error_ladder_lines.len());
+        v.out.findings.push(f);
+    }
     Ok(v.out)
 }
 
@@ -319,6 +329,8 @@ struct Visitor<'a> {
     /// The innermost enclosing fn item declares a `Result`-like return type, so a panic in
     /// its body (closures included) bypasses the error channel callers handle.
     result_fn: bool,
+    /// Starting lines of functions containing a multi-arm error-mapping match ladder.
+    error_ladder_lines: Vec<usize>,
 }
 
 /// Module discovery is independent of finding traversal so children inside skipped
@@ -785,6 +797,225 @@ fn generic_head(ty: &Type) -> Option<(String, Option<&Type>)> {
     Some((seg.ident.to_string(), inner))
 }
 
+fn has_repr_transparent(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("repr") && matches!(&a.meta, syn::Meta::List(l) if l.tokens.to_string().split(',').any(|t| t.trim() == "transparent")))
+}
+
+fn has_attr_named(attrs: &[Attribute], names: &[&str]) -> bool {
+    attrs.iter().any(|a| names.iter().any(|n| a.path().is_ident(n)))
+}
+
+fn single_body_expr(block: &syn::Block) -> Option<&Expr> {
+    if block.stmts.len() != 1 {
+        return None;
+    }
+    let expr = match &block.stmts[0] {
+        syn::Stmt::Expr(e, _) => e,
+        _ => return None,
+    };
+    let mut cur = match without_parens(expr) {
+        Expr::Return(r) => r.expr.as_deref()?,
+        other => other,
+    };
+    loop {
+        match cur {
+            Expr::Paren(p) => cur = &p.expr,
+            Expr::Await(a) => cur = &a.base,
+            _ => break,
+        }
+    }
+    Some(cur)
+}
+
+fn plain_param_idents(sig: &syn::Signature) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for input in &sig.inputs {
+        match input {
+            syn::FnArg::Receiver(_) => {}
+            syn::FnArg::Typed(pt) => match &*pt.pat {
+                syn::Pat::Ident(pi) if pi.subpat.is_none() => out.push(pi.ident.to_string()),
+                _ => return None,
+            },
+        }
+    }
+    Some(out)
+}
+
+fn args_match_params<'a>(args: impl ExactSizeIterator<Item = &'a Expr>, params: &[String]) -> bool {
+    if args.len() != params.len() {
+        return false;
+    }
+    args.zip(params.iter()).all(|(arg, param)| matches!(without_parens(arg), Expr::Path(p) if p.qself.is_none() && p.path.is_ident(param)))
+}
+
+fn receiver_root_ident(expr: &Expr) -> Option<String> {
+    match without_parens(expr) {
+        Expr::Path(p) if p.qself.is_none() && p.path.segments.len() == 1 => Some(p.path.segments[0].ident.to_string()),
+        Expr::Field(f) => receiver_root_ident(&f.base),
+        _ => None,
+    }
+}
+
+fn is_blanket_impl(generics: &syn::Generics, self_ty: &Type) -> bool {
+    let type_params: Vec<String> = generics.type_params().map(|tp| tp.ident.to_string()).collect();
+    if type_params.is_empty() {
+        return false;
+    }
+    let mut ty = self_ty;
+    while let Type::Reference(r) = ty {
+        ty = &r.elem;
+    }
+    matches!(ty, Type::Path(tp) if tp.qself.is_none() && tp.path.segments.len() == 1 && type_params.contains(&tp.path.segments[0].ident.to_string()))
+}
+
+fn passthrough_callee(sig: &syn::Signature, block: &syn::Block, attrs: &[Attribute]) -> Option<String> {
+    if sig.unsafety.is_some() || sig.abi.is_some() || !sig.generics.params.is_empty() {
+        return None;
+    }
+    if has_attr_named(attrs, &["cfg", "inline", "no_mangle", "export_name", "allow"]) {
+        return None;
+    }
+    let params = plain_param_idents(sig)?;
+    if params.is_empty() {
+        return None;
+    }
+    let expr = single_body_expr(block)?;
+    match expr {
+        Expr::Call(call) => {
+            let Expr::Path(ep) = without_parens(&call.func) else { return None };
+            if ep.qself.is_some() || ep.path.segments.iter().any(|s| !s.arguments.is_empty()) {
+                return None;
+            }
+            let last = ep.path.segments.last()?.ident.to_string();
+            // Exclude PascalCase tuple-struct / enum-variant constructors (e.g. `UserId(raw)`, `Ok(x)`)
+            // and direct self-recursive calls (but not qualified forwarding like `repo::get_user`).
+            if last.starts_with(|c: char| c.is_ascii_uppercase()) || ep.path.is_ident(&sig.ident) {
+                return None;
+            }
+            if args_match_params(call.args.iter(), &params) {
+                Some(path_string(&ep.path))
+            } else {
+                None
+            }
+        }
+        Expr::MethodCall(mc) => {
+            if mc.turbofish.is_some() {
+                return None;
+            }
+            let root = receiver_root_ident(&mc.receiver)?;
+            // Reject `fn square(x: i32) { x.saturating_mul(x) }` where receiver is itself a parameter.
+            if params.contains(&root) {
+                return None;
+            }
+            if args_match_params(mc.args.iter(), &params) {
+                Some(mc.method.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn self_field_name(expr: &Expr) -> Option<String> {
+    let Expr::Field(f) = without_parens(expr) else { return None };
+    let Expr::Path(base) = without_parens(&f.base) else { return None };
+    if base.qself.is_some() || !base.path.is_ident("self") {
+        return None;
+    }
+    match &f.member {
+        syn::Member::Named(id) => Some(id.to_string()),
+        syn::Member::Unnamed(idx) => Some(idx.index.to_string()),
+    }
+}
+
+fn delegating_target(imp: &syn::ItemImpl) -> Option<(String, usize)> {
+    if imp.trait_.is_some() || imp.unsafety.is_some() || has_attr_named(&imp.attrs, &["cfg"]) {
+        return None;
+    }
+    let mut receiver_methods = 0usize;
+    let mut target_field: Option<String> = None;
+    for item in &imp.items {
+        let syn::ImplItem::Fn(m) = item else { continue };
+        let has_receiver = m.sig.inputs.iter().any(|arg| matches!(arg, syn::FnArg::Receiver(_)));
+        if !has_receiver {
+            continue;
+        }
+        if m.sig.unsafety.is_some() || !m.sig.generics.params.is_empty() || has_attr_named(&m.attrs, &["cfg"]) {
+            return None;
+        }
+        let params = plain_param_idents(&m.sig)?;
+        let Expr::MethodCall(mc) = single_body_expr(&m.block)? else { return None };
+        if mc.turbofish.is_some() {
+            return None;
+        }
+        let field = self_field_name(&mc.receiver)?;
+        if !args_match_params(mc.args.iter(), &params) {
+            return None;
+        }
+        if let Some(prev) = &target_field {
+            if prev != &field {
+                return None;
+            }
+        } else {
+            target_field = Some(field);
+        }
+        receiver_methods += 1;
+    }
+    if receiver_methods >= 2 {
+        Some((target_field?, receiver_methods))
+    } else {
+        None
+    }
+}
+
+fn is_error_variant_pat(pat: &syn::Pat) -> bool {
+    let is_err_path = |p: &syn::Path| {
+        if p.segments.len() >= 2 {
+            let owner = p.segments[p.segments.len() - 2].ident.to_string();
+            owner == "Error" || owner.ends_with("Error") || owner.ends_with("Err")
+        } else {
+            false
+        }
+    };
+    match pat {
+        syn::Pat::TupleStruct(ts) => {
+            if ts.path.segments.last().is_some_and(|s| s.ident == "Err") {
+                ts.elems.iter().any(|e| matches!(e, syn::Pat::Path(_) | syn::Pat::TupleStruct(_) | syn::Pat::Struct(_)))
+            } else {
+                is_err_path(&ts.path)
+            }
+        }
+        syn::Pat::Path(p) => is_err_path(&p.path),
+        syn::Pat::Struct(s) => is_err_path(&s.path),
+        syn::Pat::Or(o) => o.cases.iter().any(is_error_variant_pat),
+        syn::Pat::Reference(r) => is_error_variant_pat(&r.pat),
+        syn::Pat::Paren(p) => is_error_variant_pat(&p.pat),
+        _ => false,
+    }
+}
+
+fn has_error_match_ladder(block: &syn::Block) -> bool {
+    struct MatchFinder {
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for MatchFinder {
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+            if m.arms.iter().filter(|arm| is_error_variant_pat(&arm.pat)).count() >= 3 {
+                self.found = true;
+            }
+            if !self.found {
+                visit::visit_expr_match(self, m);
+            }
+        }
+    }
+    let mut finder = MatchFinder { found: false };
+    finder.visit_block(block);
+    finder.found
+}
+
 impl Visitor<'_> {
     fn with_cfg(&mut self, test_only: bool, visit: impl FnOnce(&mut Self)) {
         if self.include_tests || !test_only {
@@ -1164,6 +1395,14 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 self.push("unsafe_fn_without_safety_doc", line_of(u.span), Some(format!("`{name}`")));
             }
         }
+        if name != "main" {
+            if let Some(callee) = passthrough_callee(&f.sig, &f.block, &f.attrs) {
+                self.push("passthrough_function", line_of(f.sig.fn_token.span), Some(format!("`{name}` forwards unchanged args to `{callee}`")));
+            }
+        }
+        if has_error_match_ladder(&f.block) {
+            self.error_ladder_lines.push(line_of(f.sig.fn_token.span));
+        }
         self.check_fn_len(&name, f.sig.fn_token.span, &f.block);
         // `fn_name` is also how `process::exit` in `main` is recognized as expected.
         self.in_fn(&f.sig, |v| {
@@ -1182,11 +1421,29 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 self.push("unsafe_fn_without_safety_doc", line_of(u.span), Some(format!("`{name}`")));
             }
         }
+        if has_error_match_ladder(&f.block) {
+            self.error_ladder_lines.push(line_of(f.sig.fn_token.span));
+        }
         self.check_fn_len(&name, f.sig.fn_token.span, &f.block);
         self.in_fn(&f.sig, |v| {
             v.block_results(&f.block, true);
             visit::visit_impl_item_fn(v, f);
         });
+    }
+
+    fn visit_item_trait(&mut self, t: &'ast syn::ItemTrait) {
+        if !self.include_tests && is_test_attr(&t.attrs) {
+            return;
+        }
+        self.out.traits.push(TraitDecl {
+            name: t.ident.to_string(),
+            file: self.rel.to_string(),
+            line: line_of(t.trait_token.span),
+            internal: !matches!(t.vis, syn::Visibility::Public(_)),
+            has_methods: t.items.iter().any(|it| matches!(it, syn::TraitItem::Fn(_))),
+            has_supertraits: !t.supertraits.is_empty(),
+        });
+        visit::visit_item_trait(self, t);
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
@@ -1206,10 +1463,24 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 self.push("unsafe_impl", line, None);
             }
         }
+        let line = line_of(i.impl_token.span);
+        if let Some((_, trait_path, _)) = &i.trait_ {
+            let target_name = generic_head(&i.self_ty).map(|(n, _)| n).unwrap_or_else(|| "<non-path>".into());
+            if target_name != "<non-path>" {
+                self.out.trait_impl_targets.push(target_name.clone());
+            }
+            if let Some(seg) = trait_path.segments.last() {
+                self.out.trait_impls.push(TraitImplRef { trait_name: seg.ident.to_string(), target_name, blanket: is_blanket_impl(&i.generics, &i.self_ty) });
+            }
+        }
         if let Some((name, _)) = generic_head(&i.self_ty) {
             let methods =
                 if i.trait_.is_none() { i.items.iter().filter(|it| matches!(it, syn::ImplItem::Fn(f) if self.include_tests || !is_test_attr(&f.attrs))).count() } else { 0 };
-            let line = line_of(i.impl_token.span);
+            if i.trait_.is_none() {
+                if let Some((field, count)) = delegating_target(i) {
+                    self.out.delegating_impls.push(DelegatingImpl { type_name: name.clone(), field_name: field, method_count: count, file: self.rel.to_string(), line });
+                }
+            }
             let t = self.type_stat(name);
             if t.line == 0 {
                 t.line = line;
@@ -1223,6 +1494,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
         if !self.include_tests && is_test_attr(&s.attrs) {
             return;
+        }
+        let is_single_tuple = matches!(&s.fields, syn::Fields::Unnamed(u) if u.unnamed.len() == 1);
+        let is_transparent = has_repr_transparent(&s.attrs);
+        if is_single_tuple || is_transparent {
+            self.out.protected_wrappers.push(s.ident.to_string());
         }
         let line = line_of(s.struct_token.span);
         let fields = s.fields.iter().filter(|f| self.include_tests || !is_test_attr(&f.attrs)).count();

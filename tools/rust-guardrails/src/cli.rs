@@ -10,6 +10,7 @@ rust-guardrails — read-only Rust auditor
 
 USAGE:
   rust-guardrails report        [ROOT] [OPTIONS]   unified audit + prioritized refactoring plan
+  rust-guardrails trace         [ROOT] [OPTIONS]   trace HTTP/handler call hops and flag PINBALL_INDIRECTION
   rust-guardrails watch         [ROOT] [OPTIONS]   incremental edit-audit loop (deltas only after cycle 1)
   rust-guardrails gate          [ROOT] [OPTIONS]   done-check: fmt, clippy, tests and anti-shortcut rules
   rust-guardrails audit         [ROOT] [OPTIONS]   legacy candidate list (schema 1)
@@ -31,9 +32,9 @@ SOURCE OPTIONS (report, gate, audit, triage):
   --changed             scan only .rs files changed against HEAD (plus untracked files)
   --changed-base REF    scan only .rs files changed against Git revision REF
   --engine auto|ast|heuristic   (default auto: ast when compiled in)
-  --max-file-lines N (1000)  --max-fn-lines N (80)  --max-fields N (15)  --max-methods N (30)
+  --max-file-lines N (1000)  --max-fn-lines N (80)  --max-fields N (15)  --max-methods N (30)  --max-hops N (2, trace)
   --limit N             findings shown per section (default 30)
-  --format FMT          report: text|agent|markdown|json|sarif|guardrails|pr; gate: text|json|pr; watch: agent|text; rules/doctor/init/audit/triage/bench-compare: text|json
+  --format FMT          report: text|agent|markdown|json|sarif|guardrails|pr; trace: text|agent|json; gate: text|json|pr; watch: agent|text; rules/doctor/init/audit/triage/bench-compare: text|json
   --verbose             report --format agent: also info findings, evidence and limitations
   --jobs N              cap Cargo build jobs and test threads for report/gate
   --low-memory          set CARGO_INCREMENTAL=0 and default --jobs to 1 for report/gate
@@ -136,6 +137,7 @@ impl TestRunner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Report,
+    Trace,
     Watch,
     Gate,
     Audit,
@@ -172,6 +174,8 @@ pub struct Opts {
     pub max_fn_lines: usize,
     pub max_fields: usize,
     pub max_methods: usize,
+    /// trace: max call hops before flagging PINBALL_INDIRECTION (default 2).
+    pub max_hops: usize,
     pub limit: usize,
     pub format: Option<String>,
     pub output: Option<PathBuf>,
@@ -250,6 +254,7 @@ impl Opts {
             max_fn_lines: 80,
             max_fields: 15,
             max_methods: 30,
+            max_hops: 2,
             limit: 30,
             format: None,
             output: None,
@@ -304,6 +309,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
         None | Some("help" | "--help" | "-h") => return Ok(Opts::new(Cmd::Help)),
         Some("--version" | "-V" | "version") => return Ok(Opts::new(Cmd::Version)),
         Some("report") => Cmd::Report,
+        Some("trace") => Cmd::Trace,
         Some("watch") => Cmd::Watch,
         Some("gate") => Cmd::Gate,
         Some("audit") => Cmd::Audit,
@@ -352,6 +358,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
             "--max-fn-lines" => o.max_fn_lines = num(next(&mut args, &a)?, &a)?,
             "--max-fields" => o.max_fields = num(next(&mut args, &a)?, &a)?,
             "--max-methods" => o.max_methods = num(next(&mut args, &a)?, &a)?,
+            "--max-hops" => o.max_hops = num(next(&mut args, &a)?, &a)?,
             "--limit" => o.limit = num(next(&mut args, &a)?, &a)?,
             "--plan-limit" => o.plan_limit = num(next(&mut args, &a)?, &a)?,
             "--llvm-top" => o.llvm_top = num(next(&mut args, &a)?, &a)?,
@@ -458,6 +465,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Opts, String> {
 fn validate(o: &Opts) -> Result<(), String> {
     let formats: &[&str] = match o.cmd {
         Cmd::Report => &["text", "agent", "markdown", "md", "json", "sarif", "guardrails", "pr"],
+        Cmd::Trace => &["text", "agent", "json"],
         Cmd::Gate => &["text", "json", "pr"],
         Cmd::Watch => &["text", "agent"],
         Cmd::Rules | Cmd::Doctor | Cmd::Init | Cmd::Audit | Cmd::Triage | Cmd::BenchCompare => &["text", "json"],

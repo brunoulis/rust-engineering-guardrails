@@ -298,6 +298,123 @@ fn misspelled_benchmark_names_are_errors() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "ast"), ignore = "needs the ast feature")]
+fn trace_flags_pinball_indirection_and_accepts_linear_handler() {
+    let dir = std::env::temp_dir().join(format!("rust-guardrails-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/tasks.rs"),
+        r#"
+pub fn router() {
+    Router::new().route("/tasks", post(create_task));
+}
+async fn create_task() {
+    insert_task().await;
+}
+async fn insert_task() {}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/routes.rs"),
+        r#"
+pub fn router() {
+    Router::new().route("/orders", post(create_order));
+}
+async fn create_order() {
+    service_create_order().await;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/service.rs"),
+        r#"
+pub async fn service_create_order() {
+    repo_save_order().await;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/repo.rs"),
+        r#"
+pub async fn repo_save_order() {
+    map_order_dto();
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/mapper.rs"),
+        r#"
+pub fn map_order_dto() {}
+"#,
+    )
+    .unwrap();
+    let root = dir.to_string_lossy().into_owned();
+    let o = run(&["trace", &root, "--max-hops", "2", "--format", "json"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(o.status.success(), "exit {:?}: {}", o.status.code(), String::from_utf8_lossy(&o.stderr));
+    let j = stdout(&o);
+    assert!(j.contains("\"pinballCount\":1"), "{j}");
+    assert!(j.contains("PINBALL_INDIRECTION"), "{j}");
+    assert!(j.contains("/orders"), "{j}");
+    assert!(j.contains("/tasks"), "{j}");
+}
+
+#[test]
+#[cfg_attr(not(feature = "ast"), ignore = "needs the ast feature")]
+fn trace_follows_same_name_cross_file_layers() {
+    let dir = std::env::temp_dir().join(format!("rust-guardrails-trace-same-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/routes.rs"),
+        r#"
+pub fn router() {
+    Router::new().route("/items", post(create_item));
+}
+async fn create_item() {
+    service.create_item().await;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/service.rs"),
+        r#"
+impl ItemService {
+    pub async fn create_item(&self) {
+        self.repo.create_item().await;
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/repo.rs"),
+        r#"
+impl ItemRepo {
+    pub async fn create_item(&self) {
+        mapper::to_dto();
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/mapper.rs"), "pub fn to_dto() {}\n").unwrap();
+    let root = dir.to_string_lossy().into_owned();
+    let o = run(&["trace", &root, "--max-hops", "2", "--format", "json"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(o.status.success(), "exit {:?}: {}", o.status.code(), String::from_utf8_lossy(&o.stderr));
+    let j = stdout(&o);
+    assert!(j.contains("\"pinballCount\":1"), "{j}");
+    assert!(j.contains("PINBALL_INDIRECTION"), "{j}");
+}
+
+#[test]
 #[cfg(feature = "ast")]
 #[ignore = "builds a temporary project with cargo clippy"]
 fn clippy_never_writes_the_lockfile_and_caps_deny_lints() {

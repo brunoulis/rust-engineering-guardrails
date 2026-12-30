@@ -490,6 +490,58 @@ pub static RULES: &[RuleInfo] = &[
         characterize_first: false,
     },
     RuleInfo {
+        id: "single_impl_trait",
+        category: Category::Architecture,
+        severity: Severity::Info,
+        title: "Internal trait has a single concrete implementation in scope",
+        why: "A non-public trait with only one `impl` often adds indirection and file hops without polymorphism. Public library traits, marker traits, and supertraits are excluded.",
+        keep: "A genuine I/O test seam (where a real second test implementation is injected) or planned runtime polymorphism.",
+        minimal: "Use the concrete struct and free functions directly until a second implementation exists.",
+        structural: "Follow the Progressive Structure Ladder (Level 0 -> 1 -> 2) and Abstraction Budget Gate.",
+        verify: &[V_TEST, V_CLIPPY],
+        reference: "references/architecture.md",
+        characterize_first: false,
+    },
+    RuleInfo {
+        id: "passthrough_function",
+        category: Category::Architecture,
+        severity: Severity::Info,
+        title: "Function forwards identical arguments without adding logic",
+        why: "A wrapper function that passes its exact positional parameters unchanged to another call adds hops without enforcing invariants or narrowing boundaries.",
+        keep: "A public compatibility shim, FFI/unsafe safety boundary, or deliberate facade.",
+        minimal: "Inline the call at callers and delete the forwarding wrapper.",
+        structural: "Collapse multi-hop `handler -> service -> repo` chains into direct calls.",
+        verify: &[V_TEST, V_CLIPPY],
+        reference: "references/implementation-quality.md",
+        characterize_first: false,
+    },
+    RuleInfo {
+        id: "delegating_wrapper",
+        category: Category::Architecture,
+        severity: Severity::Info,
+        title: "Struct inherent impl forwards every method 1:1 to one field",
+        why: "A wrapper struct with two or more inherent methods that all forward unchanged arguments to one field without invariants or trait contracts adds a layer without value. Single-field newtypes, `#[repr(transparent)]`, and trait-implementing wrappers are excluded.",
+        keep: "An encapsulation boundary protecting future ABI/representation changes or invariant enforcement.",
+        minimal: "Use the inner concrete type directly and remove the forwarding struct.",
+        structural: "Pass concrete dependencies or free functions directly instead of stacking service/repository wrappers.",
+        verify: &[V_TEST, V_CLIPPY],
+        reference: "references/implementation-quality.md",
+        characterize_first: false,
+    },
+    RuleInfo {
+        id: "repeated_error_match",
+        category: Category::Quality,
+        severity: Severity::Info,
+        title: "Repeated error-mapping `match` ladder across multiple functions",
+        why: "Copying multi-arm error-to-response `match` ladders across handlers splits error policy and invites status/message drift.",
+        keep: "Handlers with genuinely distinct per-endpoint error semantics.",
+        minimal: "Extract one shared error-mapping helper or implement `IntoResponse` / `From` once on the domain error type.",
+        structural: "Standardize handlers on one error path so each handler reads validate -> auth -> call -> respond.",
+        verify: &[V_TEST, V_CLIPPY],
+        reference: "references/architecture.md",
+        characterize_first: false,
+    },
+    RuleInfo {
         id: "duplicate_dependency_versions",
         category: Category::Performance,
         severity: Severity::Info,
@@ -685,6 +737,17 @@ mod tests {
             assert!(seen.insert(r.id), "duplicate rule {}", r.id);
             assert!(!r.verify.is_empty(), "{} needs verification steps", r.id);
             assert!(r.severity < Severity::Blocker || r.id == "bench_regression", "{} must not default to blocker", r.id);
+        }
+    }
+
+    #[test]
+    fn simplicity_rules_are_registered_as_info() {
+        for id in ["single_impl_trait", "passthrough_function", "delegating_wrapper", "repeated_error_match"] {
+            let info = get(id).unwrap_or_else(|| panic!("missing rule {id}"));
+            assert_eq!(info.severity, Severity::Info, "{id} must default to Info");
+            assert!(!info.keep.is_empty());
+            assert!(!info.minimal.is_empty());
+            assert!(!info.verify.is_empty());
         }
     }
 }

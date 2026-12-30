@@ -15,6 +15,18 @@ Specify valid/invalid states, ownership/borrows, error propagation, arithmetic b
 | Keep a clone/Arc/newtype/wrapper | Retain when its actual purpose earns the cost |
 | Allocation or lock optimization | Measure the real workload rather than infer from syntax |
 
+## Abstraction Budget Gate
+
+Before creating a new file, module, `trait`, generic parameter, wrapper struct, factory, helper function, or workspace crate, answer:
+1. Is there a **second real caller or runtime implementation** right now?
+2. Does it enforce a real invariant or isolate a genuine boundary (Sans-IO, `unsafe`/FFI, public API stability, distinct ownership lifecycle)?
+3. Could direct concrete code in the same module read cleanly top-to-bottom in under 30 seconds?
+4. How many extra file jumps or trait-dispatch hops does a reader now have to trace?
+
+If the answers favor keeping it concrete and local, **do not extract**. Re-evaluate only when real pain appears.
+
+**What never counts as over-abstraction in Rust:** zero-cost newtypes that prevent ID/unit mixups (`struct UserId(u64)`), explicit `Result<T, E>` error propagation, RAII drop guards, and thin safe wrappers that encapsulate `unsafe`/FFI invariants. Never remove safety or type invariants in the name of brevity.
+
 ## Example: preserve checked totals
 
 With an existing tested `line_total(&Line) -> Result<u64, PriceError>` and `PriceError::Overflow`, use borrowed lines and explicit error propagation:

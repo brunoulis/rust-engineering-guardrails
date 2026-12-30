@@ -398,3 +398,301 @@ fn unrelated_strings_and_previous_statements_do_not_document_unsafe() {
     let findings = j.split("\"findings\":[").nth(1).unwrap();
     assert_eq!(findings.matches("\"rule\":\"unsafe_without_safety_comment\"").count(), 3, "{j}");
 }
+
+#[test]
+fn passthrough_function_flags_forwarding_and_skips_safe_wrappers_and_newtypes() {
+    let f = Fixture::new(&[(
+        "src/lib.rs",
+        r#"
+fn get_user(db: &Db, id: u64) -> User {
+    repo::get_user(db, id)
+}
+async fn create_order(db: &Db, req: Req) -> Res {
+    insert_order(db, req).await
+}
+fn scoped(db: &Db, id: u64) -> User {
+    repo::get_user(db, tenant_id(), id)
+}
+fn reordered(a: u64, b: u64) -> u64 {
+    calc(b, a)
+}
+fn recurse(n: u64) -> u64 {
+    recurse(n)
+}
+fn boot() -> App {
+    init()
+}
+fn wrap_newtype(raw: u64) -> UserId {
+    UserId(raw)
+}
+fn safe_ffi_wrapper(ptr: *const u8) -> usize {
+    unsafe { raw_len(ptr) }
+}
+#[cfg(unix)]
+fn platform_shim(fd: i32) -> i32 {
+    unix_close(fd)
+}
+fn generic_fwd<T>(x: T) -> T {
+    identity(x)
+}
+fn map_err_try(x: &str) -> Result<u64, AppErr> {
+    parse_id(x)?
+}
+fn square(x: i32) -> i32 {
+    x.saturating_mul(x)
+}
+"#,
+    )]);
+    let j = f.report(false);
+    let findings = j.split("\"findings\":[").nth(1).unwrap();
+    assert_eq!(findings.matches("\"rule\":\"passthrough_function\"").count(), 2, "{j}");
+    assert!(j.contains("get_user"), "{j}");
+    assert!(j.contains("create_order"), "{j}");
+}
+
+#[test]
+fn delegating_wrapper_flags_forwarding_impl_and_skips_newtypes_and_raii() {
+    let f = Fixture::new(&[(
+        "src/lib.rs",
+        r#"
+struct UserService {
+    repo: UserRepo,
+}
+impl UserService {
+    fn get(&self, id: u64) -> User {
+        self.repo.get(id)
+    }
+    fn delete(&self, id: u64) -> bool {
+        self.repo.delete(id)
+    }
+}
+struct UserId(u64);
+impl UserId {
+    fn get(&self, x: u64) -> u64 {
+        self.0.get(x)
+    }
+    fn other(&self, x: u64) -> u64 {
+        self.0.other(x)
+    }
+}
+#[repr(transparent)]
+struct TransparentWrap {
+    inner: Inner,
+}
+impl TransparentWrap {
+    fn a(&self, x: u64) -> u64 {
+        self.inner.a(x)
+    }
+    fn b(&self, x: u64) -> u64 {
+        self.inner.b(x)
+    }
+}
+struct Guarded {
+    inner: Inner,
+}
+impl Drop for Guarded {
+    fn drop(&mut self) {}
+}
+impl Guarded {
+    fn a(&self, x: u64) -> u64 {
+        self.inner.a(x)
+    }
+    fn b(&self, x: u64) -> u64 {
+        self.inner.b(x)
+    }
+}
+struct RealService {
+    repo: UserRepo,
+}
+impl RealService {
+    fn get(&self, id: u64) -> User {
+        self.repo.get(id)
+    }
+    fn delete(&self, id: u64) -> bool {
+        self.repo.delete(id + 1)
+    }
+}
+"#,
+    )]);
+    let j = f.report(false);
+    let findings = j.split("\"findings\":[").nth(1).unwrap();
+    assert_eq!(findings.matches("\"rule\":\"delegating_wrapper\"").count(), 1, "{j}");
+    assert!(j.contains("UserService"), "{j}");
+}
+
+#[test]
+fn single_impl_trait_flags_internal_trait_with_one_impl_and_skips_public_or_multi_impl() {
+    let f = Fixture::new(&[
+        (
+            "src/ports.rs",
+            r#"
+pub(crate) trait OrderRepo {
+    fn save(&self, id: u64);
+}
+pub trait PublicPort {
+    fn run(&self);
+}
+trait MultiPort {
+    fn send(&self, msg: &str);
+}
+trait Marker {}
+trait SubPort: PublicPort {
+    fn extra(&self);
+}
+"#,
+        ),
+        (
+            "src/impls.rs",
+            r#"
+impl OrderRepo for PgOrderRepo {
+    fn save(&self, id: u64) {}
+}
+impl PublicPort for LivePort {
+    fn run(&self) {}
+}
+impl MultiPort for SmtpMailer {
+    fn send(&self, msg: &str) {}
+}
+impl MultiPort for FakeMailer {
+    fn send(&self, msg: &str) {}
+}
+impl Marker for PgOrderRepo {}
+impl SubPort for LivePort {
+    fn extra(&self) {}
+}
+"#,
+        ),
+    ]);
+    let j = f.report(false);
+    let findings = j.split("\"findings\":[").nth(1).unwrap();
+    assert_eq!(findings.matches("\"rule\":\"single_impl_trait\"").count(), 1, "{j}");
+    assert!(j.contains("OrderRepo"), "{j}");
+    assert!(j.contains("PgOrderRepo"), "{j}");
+}
+
+#[test]
+fn delegating_wrapper_respects_cross_file_newtypes_drop_and_multi_field_structs() {
+    let f = Fixture::new(&[
+        (
+            "src/types.rs",
+            r#"
+#[repr(transparent)]
+pub struct CrossTransparent {
+    pub inner: Inner,
+}
+pub struct CrossDrop {
+    pub inner: Inner,
+}
+pub struct MultiField {
+    pub items: Vec<u8>,
+    pub label: String,
+}
+"#,
+        ),
+        (
+            "src/drop_impl.rs",
+            r#"
+impl Drop for CrossDrop {
+    fn drop(&mut self) {}
+}
+"#,
+        ),
+        (
+            "src/methods.rs",
+            r#"
+impl CrossTransparent {
+    pub fn a(&self, x: u64) -> u64 { self.inner.a(x) }
+    pub fn b(&self, x: u64) -> u64 { self.inner.b(x) }
+}
+impl CrossDrop {
+    pub fn a(&self, x: u64) -> u64 { self.inner.a(x) }
+    pub fn b(&self, x: u64) -> u64 { self.inner.b(x) }
+}
+impl MultiField {
+    pub fn len(&self, x: u64) -> u64 { self.items.len(x) }
+    pub fn is_empty(&self, x: u64) -> u64 { self.items.is_empty(x) }
+}
+"#,
+        ),
+    ]);
+    let j = f.report(false);
+    let findings = j.split("\"findings\":[").nth(1).unwrap();
+    assert_eq!(findings.matches("\"rule\":\"delegating_wrapper\"").count(), 0, "{j}");
+}
+
+#[test]
+fn single_impl_trait_skips_blanket_ext_traits_and_counts_non_path_impls() {
+    let f = Fixture::new(&[(
+        "src/lib.rs",
+        r#"
+trait StrExt {
+    fn shout(&self) -> String;
+}
+impl<T: AsRef<str>> StrExt for T {
+    fn shout(&self) -> String { String::new() }
+}
+trait RefPort {
+    fn ping(&self);
+}
+impl RefPort for &str {
+    fn ping(&self) {}
+}
+impl RefPort for [u8] {
+    fn ping(&self) {}
+}
+"#,
+    )]);
+    let j = f.report(false);
+    let findings = j.split("\"findings\":[").nth(1).unwrap();
+    assert_eq!(findings.matches("\"rule\":\"single_impl_trait\"").count(), 0, "{j}");
+}
+
+#[test]
+fn repeated_error_match_flags_duplicated_error_ladders_and_skips_single_mapper() {
+    let f = Fixture::new(&[
+        (
+            "src/handlers.rs",
+            r#"
+fn create_handler(res: Result<u64, AppError>) -> u16 {
+    match res {
+        Ok(_) => 201,
+        Err(AppError::Invalid) => 400,
+        Err(AppError::Forbidden) => 403,
+        Err(AppError::NotFound) => 404,
+    }
+}
+fn delete_handler(res: Result<(), AppError>) -> u16 {
+    match res {
+        Ok(_) => 204,
+        Err(AppError::Invalid) => 400,
+        Err(AppError::Forbidden) => 403,
+        Err(AppError::NotFound) => 404,
+    }
+}
+"#,
+        ),
+        (
+            "src/single.rs",
+            r#"
+fn map_error(err: AppError) -> u16 {
+    match err {
+        AppError::Invalid => 400,
+        AppError::Forbidden => 403,
+        AppError::NotFound => 404,
+    }
+}
+fn simple_ok(res: Result<u64, AppError>) -> u16 {
+    match res {
+        Ok(_) => 200,
+        Err(_) => 500,
+    }
+}
+"#,
+        ),
+    ]);
+    let j = f.report(false);
+    let findings = j.split("\"findings\":[").nth(1).unwrap();
+    assert_eq!(findings.matches("\"rule\":\"repeated_error_match\"").count(), 1, "{j}");
+    assert!(finding(&j, "repeated_error_match", "src/handlers.rs"), "{j}");
+    assert!(!finding(&j, "repeated_error_match", "src/single.rs"), "{j}");
+}
